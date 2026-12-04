@@ -295,6 +295,49 @@ download_file_animated() {
   return "$status"
 }
 
+# Verify SHA-256 checksum of a downloaded file against SHA256SUMS.txt
+verify_sha256_checksum() {
+  local file_path="$1"
+  local asset_name="$2"
+  local sums_file="$3"
+
+  local expected_hash=""
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    local hash file_entry
+    hash=$(printf '%s\n' "$line" | awk '{print $1}')
+    file_entry=$(printf '%s\n' "$line" | awk '{print $2}' | sed 's/^\*//; s/^\.\///')
+    if [ "$file_entry" = "$asset_name" ]; then
+      expected_hash=$(printf '%s' "$hash" | tr '[:upper:]' '[:lower:]')
+      break
+    fi
+  done < "$sums_file"
+
+  if [ -z "$expected_hash" ]; then
+    write_step_error "Checksum entry for '${asset_name}' not found in SHA256SUMS.txt"
+    return 1
+  fi
+
+  local actual_hash=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual_hash=$(sha256sum "$file_path" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')
+  elif command -v shasum >/dev/null 2>&1; then
+    actual_hash=$(shasum -a 256 "$file_path" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')
+  elif command -v openssl >/dev/null 2>&1; then
+    actual_hash=$(openssl dgst -sha256 "$file_path" | awk '{print $NF}' | tr '[:upper:]' '[:lower:]')
+  else
+    write_step_error "No SHA-256 tool found (sha256sum, shasum, or openssl) to verify download"
+    return 1
+  fi
+
+  if [ "$actual_hash" != "$expected_hash" ]; then
+    write_step_error "SHA-256 checksum mismatch for '${asset_name}' (expected ${expected_hash}, got ${actual_hash})"
+    return 1
+  fi
+
+  return 0
+}
+
 # ------------------------------------------------------------------------------
 # Summary Card
 # ------------------------------------------------------------------------------
@@ -448,20 +491,42 @@ fi
 # 3. If not installed from local artifacts, download prebuilt binary from latest GitHub release
 if [ "${INSTALLED_LOCAL}" = false ]; then
   DOWNLOAD_URL="https://github.com/${REPO}/releases/${VERSION_TAG}/download/${ASSET_NAME}"
+  SUMS_URL="https://github.com/${REPO}/releases/${VERSION_TAG}/download/SHA256SUMS.txt"
+  TMP_BIN="$(mktemp "${TMPDIR:-/tmp}/exp_bin_XXXXXX")"
+  TMP_SUMS="$(mktemp "${TMPDIR:-/tmp}/exp_sums_XXXXXX")"
+  DOWNLOADED_ASSET="${ASSET_NAME}"
   DOWNLOAD_SUCCESS=false
 
-  if download_file_animated "${DOWNLOAD_URL}" "${TARGET_BIN}" "Downloading ${ASSET_NAME}"; then
+  if download_file_animated "${DOWNLOAD_URL}" "${TMP_BIN}" "Downloading ${ASSET_NAME}"; then
     DOWNLOAD_SUCCESS=true
   elif [ "${OS}" = "Linux" ] && [ "${LIBC_FLAVOR:-}" = "musl" ]; then
     FALLBACK_ASSET="experienced-llms-linux-x86_64-gnu"
     FALLBACK_URL="https://github.com/${REPO}/releases/${VERSION_TAG}/download/${FALLBACK_ASSET}"
     write_step_warning "Trying GNU libc fallback: ${FALLBACK_ASSET}"
-    if download_file_animated "${FALLBACK_URL}" "${TARGET_BIN}" "Downloading GNU fallback"; then
+    if download_file_animated "${FALLBACK_URL}" "${TMP_BIN}" "Downloading GNU fallback"; then
+      DOWNLOADED_ASSET="${FALLBACK_ASSET}"
       DOWNLOAD_SUCCESS=true
     fi
   fi
 
+  if [ "${DOWNLOAD_SUCCESS}" = true ]; then
+    if ! download_file "${SUMS_URL}" "${TMP_SUMS}"; then
+      rm -f "${TMP_BIN}" "${TMP_SUMS}"
+      write_step_error "Failed to download SHA256SUMS.txt from ${SUMS_URL}"
+      exit 1
+    fi
+    if ! verify_sha256_checksum "${TMP_BIN}" "${DOWNLOADED_ASSET}" "${TMP_SUMS}"; then
+      rm -f "${TMP_BIN}" "${TMP_SUMS}"
+      exit 1
+    fi
+    write_step_success "Verified SHA-256 checksum" "${DOWNLOADED_ASSET}"
+    mv "${TMP_BIN}" "${TARGET_BIN}"
+    rm -f "${TMP_SUMS}"
+    chmod +x "${TARGET_BIN}"
+  fi
+
   if [ "${DOWNLOAD_SUCCESS}" = false ]; then
+    rm -f "${TMP_BIN}" "${TMP_SUMS}"
     echo ""
     echo "[!] Prebuilt binary not available for ${OS} (${ARCH})."
     if command -v cargo >/dev/null 2>&1; then
@@ -478,8 +543,6 @@ if [ "${INSTALLED_LOCAL}" = false ]; then
       exit 1
     fi
   fi
-
-  chmod +x "${TARGET_BIN}"
 fi
 
 write_step_success "Installed standalone native binary" "${TARGET_BIN}"

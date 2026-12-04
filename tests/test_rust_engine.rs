@@ -1308,6 +1308,114 @@ fn test_skill_packaging_and_compliance() {
     assert!(content.contains("## 1. Startup Bootstrap"));
     assert!(content.contains("## 2. Daytime Operational Logging"));
     assert!(content.contains("## 3. Consolidation Engine"));
+    assert!(!content.contains("execute or prompt the user with"));
+}
+
+#[test]
+fn test_updater_sha256_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin_path = dir.path().join("experienced-llms-linux-x86_64-gnu");
+    fs::write(&bin_path, b"hello experienced-llms\n").unwrap();
+
+    let expected_hash = experienced_llms::updater::compute_file_sha256(&bin_path).unwrap();
+    let sums = format!(
+        "0000000000000000000000000000000000000000000000000000000000000000  other-asset\n{}  *./experienced-llms-linux-x86_64-gnu\n",
+        expected_hash.to_uppercase()
+    );
+
+    let verified = experienced_llms::updater::verify_file_sha256(
+        &bin_path,
+        &sums,
+        "experienced-llms-linux-x86_64-gnu",
+    )
+    .expect("Checksum verification should succeed");
+    assert_eq!(verified, expected_hash);
+
+    // Mismatch must fail
+    let bad_sums = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff  experienced-llms-linux-x86_64-gnu\n";
+    let err = experienced_llms::updater::verify_file_sha256(
+        &bin_path,
+        bad_sums,
+        "experienced-llms-linux-x86_64-gnu",
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("mismatch"));
+
+    // Missing entry must fail
+    let missing_err = experienced_llms::updater::verify_file_sha256(
+        &bin_path,
+        "0000000000000000000000000000000000000000000000000000000000000000  other-asset\n",
+        "experienced-llms-linux-x86_64-gnu",
+    )
+    .unwrap_err();
+    assert!(missing_err.to_string().contains("not found"));
+}
+
+#[test]
+fn test_legacy_older_rule_requires_exact_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().join("home");
+    fs::create_dir_all(&home_dir).unwrap();
+    let db_path = dir.path().join("memory.db");
+
+    let mut conn = experienced_llms::db::init_db(Some(&db_path)).unwrap();
+    let f_npm = experienced_llms::db::insert_fact(
+        &conn,
+        &MemoryFact::new(FactCategory::UserPreference, "Always run npm inside WSL"),
+    )
+    .unwrap();
+    let f_git = experienced_llms::db::insert_fact(
+        &conn,
+        &MemoryFact::new(FactCategory::DefensiveHeuristic, "Always verify git status before commit"),
+    )
+    .unwrap();
+    conn.execute("UPDATE memory_facts SET is_consolidated = 1 WHERE id IN (?, ?)", rusqlite::params![f_npm, f_git])
+        .unwrap();
+
+    let consolidator = experienced_llms::consolidator::InterdayConsolidator::with_home(None, Some(home_dir));
+
+    // Fragment ("npm") and empty string ("") must NOT supersede unrelated or all active rules
+    let payload_fragment = serde_json::json!({
+        "updated_experience_markdown": "# Master Experience\n\n- Always run npm inside WSL\n- Always verify git status before commit",
+        "processed_pending_ids": [],
+        "superseded_fact_ids": [],
+        "superseded_facts": [
+            {"older_rule": "npm"},
+            {"older_rule": "   "}
+        ],
+        "summary_of_changes": "Fragment test"
+    })
+    .to_string();
+
+    consolidator
+        .apply_consolidation_result(&mut conn, &payload_fragment, "test")
+        .unwrap();
+
+    let active_after_fragment = experienced_llms::db::get_active_facts(&conn, None).unwrap();
+    let active_ids: Vec<i64> = active_after_fragment.iter().filter_map(|f| f.id).collect();
+    assert!(active_ids.contains(&f_npm), "Fragment 'npm' must not supersede full rule");
+    assert!(active_ids.contains(&f_git), "Empty older_rule must not supersede git rule");
+
+    // Exact case-insensitive trimmed match MUST supersede only the matching rule
+    let payload_exact = serde_json::json!({
+        "updated_experience_markdown": "# Master Experience\n\n- Always verify git status before commit",
+        "processed_pending_ids": [],
+        "superseded_fact_ids": [],
+        "superseded_facts": [
+            {"older_rule": "  ALWAYS RUN NPM INSIDE WSL  "}
+        ],
+        "summary_of_changes": "Exact match test"
+    })
+    .to_string();
+
+    consolidator
+        .apply_consolidation_result(&mut conn, &payload_exact, "test")
+        .unwrap();
+
+    let active_after_exact = experienced_llms::db::get_active_facts(&conn, None).unwrap();
+    let active_ids_exact: Vec<i64> = active_after_exact.iter().filter_map(|f| f.id).collect();
+    assert!(!active_ids_exact.contains(&f_npm), "Exact match should supersede f_npm");
+    assert!(active_ids_exact.contains(&f_git), "Unmatched rule f_git must remain active");
 }
 
 

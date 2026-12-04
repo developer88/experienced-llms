@@ -1,5 +1,73 @@
 use std::fs;
-use std::io;
+use std::io::{self, Read};
+use std::path::Path;
+use sha2::{Digest, Sha256};
+
+pub fn parse_sha256sums(sums_text: &str, asset_name: &str) -> Option<String> {
+    for line in sums_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let hash = match parts.next() {
+            Some(h) => h,
+            None => continue,
+        };
+        let file = match parts.next() {
+            Some(f) => f.trim_start_matches('*').trim_start_matches("./"),
+            None => continue,
+        };
+        if file == asset_name
+            && hash.len() == 64
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+pub fn compute_file_sha256(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        hex.push_str(&format!("{:02x}", b));
+    }
+    Ok(hex)
+}
+
+pub fn verify_file_sha256(
+    path: &Path,
+    sums_text: &str,
+    asset_name: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let expected = parse_sha256sums(sums_text, asset_name).ok_or_else(|| {
+        format!(
+            "Checksum entry for '{}' not found in SHA256SUMS.txt",
+            asset_name
+        )
+    })?;
+    let actual = compute_file_sha256(path)?;
+    if actual != expected {
+        return Err(format!(
+            "SHA-256 checksum mismatch for '{}': expected {}, got {}",
+            asset_name, expected, actual
+        )
+        .into());
+    }
+    Ok(actual)
+}
 
 pub fn get_asset_name() -> Result<&'static str, String> {
     let os = std::env::consts::OS;
@@ -111,6 +179,37 @@ pub fn run_self_update(check: bool, auto_yes: bool, tag: Option<&str>) -> Result
     let mut out_file = fs::File::create(&temp_exe)?;
     io::copy(&mut reader, &mut out_file)?;
     drop(out_file);
+
+    let sums_url = format!(
+        "https://github.com/developer88/experienced-llms/releases/download/{}/SHA256SUMS.txt",
+        release_tag
+    );
+    println!("[+] Verifying SHA-256 checksum from: {}", sums_url);
+    let sums_resp = match ureq::get(&sums_url)
+        .set("User-Agent", &format!("experienced-llms/{}", current))
+        .call()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = fs::remove_file(&temp_exe);
+            return Err(format!("Failed to download SHA256SUMS.txt from {}: {}", sums_url, e).into());
+        }
+    };
+    let sums_text = match sums_resp.into_string() {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = fs::remove_file(&temp_exe);
+            return Err(format!("Failed to read SHA256SUMS.txt: {}", e).into());
+        }
+    };
+    let verified_hash = match verify_file_sha256(&temp_exe, &sums_text, asset_name) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = fs::remove_file(&temp_exe);
+            return Err(e);
+        }
+    };
+    println!("[✓] SHA-256 checksum verified ({})", verified_hash);
 
     #[cfg(unix)]
     {

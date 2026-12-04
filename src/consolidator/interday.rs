@@ -234,13 +234,16 @@ impl InterdayConsolidator {
             )?;
         }
 
-        // 2. Support legacy superseded_facts with older_rule matching
+        // 2. Support legacy superseded_facts with exact case-insensitive older_rule matching
         for item in &payload.superseded_facts {
             if let Some(older_rule) = item.get("older_rule").and_then(|r| r.as_str()) {
-                let pattern = format!("%{}%", older_rule.trim().to_lowercase());
+                let normalized = older_rule.trim().to_lowercase();
+                if normalized.is_empty() {
+                    continue;
+                }
                 tx.execute(
-                    "UPDATE memory_facts SET status = 'superseded', updated_at = CURRENT_TIMESTAMP WHERE LOWER(rule_statement) LIKE ? AND status = 'active'",
-                    rusqlite::params![pattern],
+                    "UPDATE memory_facts SET status = 'superseded', updated_at = CURRENT_TIMESTAMP WHERE LOWER(TRIM(rule_statement)) = ? AND status = 'active'",
+                    rusqlite::params![normalized],
                 )?;
             }
         }

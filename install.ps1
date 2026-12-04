@@ -500,6 +500,8 @@ if ($CurrentScriptDir) {
 # 2. Download from GitHub Release if not local
 if (-not $InstalledLocal) {
   $DownloadUrl = "https://github.com/$Repo/releases/$VersionTag/download/$AssetName"
+  $SumsUrl = "https://github.com/$Repo/releases/$VersionTag/download/SHA256SUMS.txt"
+  $tempTarget = "$DestExe.download"
   $DownloadSuccess = $false
 
   if (Test-InstallerAnsiOutput) {
@@ -520,7 +522,6 @@ if (-not $InstalledLocal) {
         if ($EventArgs.Error) { $prog.Error = $EventArgs.Error }
       } | Out-Null
 
-      $tempTarget = "$DestExe.download"
       $wc.DownloadFileAsync([Uri]$DownloadUrl, $tempTarget)
 
       $step = 0
@@ -546,22 +547,67 @@ if (-not $InstalledLocal) {
       }
 
       if (Test-Path $tempTarget) {
-        Move-Item -Path $tempTarget -Destination $DestExe -Force
         $DownloadSuccess = $true
       }
     } catch {
       Finish-InstallProgress
       Write-StepWarning "Prebuilt binary download failed: $_"
-      if (Test-Path "$DestExe.download") { Remove-Item "$DestExe.download" -Force -ErrorAction SilentlyContinue }
+      if (Test-Path $tempTarget) { Remove-Item $tempTarget -Force -ErrorAction SilentlyContinue }
     }
   } else {
     # Non-interactive / CI / plain fallback
     try {
       [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-      Invoke-WebRequest -Uri $DownloadUrl -OutFile $DestExe -UseBasicParsing
-      $DownloadSuccess = $true
+      Invoke-WebRequest -Uri $DownloadUrl -OutFile $tempTarget -UseBasicParsing
+      if (Test-Path $tempTarget) {
+        $DownloadSuccess = $true
+      }
     } catch {
       Write-StepWarning "Prebuilt binary download failed: $_"
+      if (Test-Path $tempTarget) { Remove-Item $tempTarget -Force -ErrorAction SilentlyContinue }
+    }
+  }
+
+  if ($DownloadSuccess) {
+    try {
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+      $sumsResponse = Invoke-WebRequest -Uri $SumsUrl -UseBasicParsing
+      $sumsContent = if ($sumsResponse.Content -is [byte[]]) {
+        [System.Text.Encoding]::UTF8.GetString($sumsResponse.Content)
+      } else {
+        [string]$sumsResponse.Content
+      }
+
+      $expectedHash = $null
+      foreach ($line in ($sumsContent -split "`r?`n")) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith("#")) { continue }
+        $parts = $trimmed -split '\s+', 2
+        if ($parts.Length -eq 2) {
+          $hashCandidate = $parts[0].Trim().ToLowerInvariant()
+          $fileCandidate = $parts[1].Trim().TrimStart('*') -replace '^\./', ''
+          if ($fileCandidate -eq $AssetName -and $hashCandidate -match '^[0-9a-f]{64}$') {
+            $expectedHash = $hashCandidate
+            break
+          }
+        }
+      }
+
+      if (-not $expectedHash) {
+        throw "Checksum entry for '$AssetName' not found in SHA256SUMS.txt"
+      }
+
+      $actualHash = (Get-FileHash -Path $tempTarget -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($actualHash -ne $expectedHash) {
+        throw "SHA-256 checksum mismatch for '$AssetName' (expected $expectedHash, got $actualHash)"
+      }
+
+      Write-StepSuccess "Verified SHA-256 checksum" $AssetName
+      Move-Item -Path $tempTarget -Destination $DestExe -Force
+    } catch {
+      if (Test-Path $tempTarget) { Remove-Item $tempTarget -Force -ErrorAction SilentlyContinue }
+      Write-StepError "Checksum verification failed: $_"
+      exit 1
     }
   }
 
