@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.1.0] - 2026-12-04
+
+### Security
+- **SHA-256 Checksum Verification**: Both installers (`install.sh` and `install.ps1`) and the in-place self-updater (`experienced-llms update`) now download `SHA256SUMS.txt` and verify the downloaded binary's SHA-256 digest before installing or replacing any executable, failing closed on missing entries or mismatches.
+- **Human-in-the-Loop Skill Bootstrap**: Updated `skills/experienced-llm/SKILL.md` so agents stop and ask the user to install `experienced-llms` rather than autonomously executing remote `curl | bash` or `irm | iex` scripts.
+- **Untrusted Source Guardrails**: Softened `SKILL.md` guidance around `EXPERIENCE.md` and explicitly prohibited logging rules sourced from untrusted external web pages, repositories, or issues without user confirmation.
+
+### Fixed
+- **Exact `older_rule` Matching**: Replaced substring `LIKE '%<text>%'` matching for legacy `superseded_facts` in `src/consolidator/interday.rs` with an exact case-insensitive trimmed match (`LOWER(TRIM(rule_statement)) = ?`) and empty-string guard, preventing short fragments or empty strings from superseding unrelated active rules.
+
+---
+
 ## [1.0.0] - 2026-11-05
 
 ### Added
