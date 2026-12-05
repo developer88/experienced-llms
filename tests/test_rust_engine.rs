@@ -1,9 +1,7 @@
 use experienced_llms::config::Config;
 use experienced_llms::db;
 use experienced_llms::llm_client::LLMClient;
-use experienced_llms::models::{
-    ConsolidationAudit, FactCategory, FactStatus, MemoryFact, SkillFile,
-};
+use experienced_llms::models::{ConsolidationAudit, FactCategory, FactStatus, MemoryFact};
 use std::fs;
 use std::process::Command;
 use std::str::FromStr;
@@ -82,7 +80,6 @@ fn test_config_defaults_and_roundtrip() {
 
     let cfg = Config::default();
     assert_eq!(cfg.max_experience_words, 1200);
-    assert_eq!(cfg.provider, "gemini");
 
     let json = serde_json::to_string_pretty(&cfg).expect("Failed to serialize config");
     fs::write(&config_path, &json).expect("Failed to write config");
@@ -239,26 +236,6 @@ fn test_db_fact_crud_lifecycle() {
     );
     let audit_id = db::record_consolidation_audit(&conn, &audit).expect("Failed to record audit");
     assert!(audit_id >= 1);
-
-    // 10. Test skills table upsert and retrieval
-    let skill = SkillFile {
-        key: "experienced-llm".to_string(),
-        file_path: "/skills/experienced-llm/SKILL.md".to_string(),
-        role_description: "Autonomous memory manager".to_string(),
-        rules_summary: "Consolidate daily facts".to_string(),
-        token_count: 180,
-        status: "active".to_string(),
-        created_at: None,
-        updated_at: None,
-    };
-    db::upsert_skill(&conn, &skill).expect("Failed to upsert skill");
-    let active_skills = db::get_active_skills(&conn).expect("Failed to get active skills");
-    assert_eq!(active_skills.len(), 1);
-    assert_eq!(active_skills[0].key, "experienced-llm");
-
-    // 11. Test daily consolidation recording
-    db::record_daily_consolidation(&conn, "2026-10-17", "/path/to/daily.md", 3, 1)
-        .expect("Failed to record daily consolidation");
 }
 
 #[test]
@@ -1808,4 +1785,218 @@ fn test_doctor_command_and_checks() {
         String::from_utf8_lossy(&healthy.stderr)
     );
     assert!(stdout.contains("Status: HEALTHY") || stdout.contains("Status: OK"));
+}
+
+#[test]
+fn test_smart_markdown_preserving_truncation() {
+    // 1. Arbitrary Markdown truncation preserves headings, newlines, and complete bullets
+    let md = "\
+# Master AI Experience
+
+## 1. User Directives & Preferences
+- Always run npm inside WSL *(Reason: Windows node is banned)*
+- Never create git tags unless asked *(Reason: release safety)*
+
+## 2. Defensive Safeguards & Heuristics
+- Check disk space before running heavy builds *(Reason: CI runner limits)*
+- Validate all CLI inputs before opening SQLite
+";
+    let truncated = experienced_llms::renderer::truncate_markdown_preserving_structure(md, 32);
+    assert!(
+        truncated.split_whitespace().count() <= 32,
+        "Word count must be <= 32, got:\n{}",
+        truncated
+    );
+    assert!(truncated.contains("# Master AI Experience\n"));
+    assert!(truncated.contains("## 1. User Directives & Preferences\n"));
+    assert!(
+        truncated.contains("- Always run npm inside WSL"),
+        "Must preserve complete bullet lines without collapsing newlines:\n{}",
+        truncated
+    );
+    assert!(
+        !truncated.contains("*(Reason:"),
+        "Should strip Reason suffixes first to preserve more rules:\n{}",
+        truncated
+    );
+
+    // 2. Priority-ordered selection: user_verified beats older active facts
+    let mut old_active = MemoryFact::new(
+        FactCategory::UserPreference,
+        "Old active rule that takes up extra words in section one",
+    );
+    old_active.id = Some(1);
+    old_active.status = FactStatus::Active;
+
+    let mut verified = MemoryFact::new(FactCategory::ProjectGotcha, "Critical verified gotcha");
+    verified.id = Some(2);
+    verified.status = FactStatus::UserVerified;
+
+    let prioritized = experienced_llms::renderer::render_active_experience_markdown(
+        &[old_active, verified],
+        Some(16),
+    );
+    assert!(prioritized.split_whitespace().count() <= 16);
+    assert!(
+        prioritized.contains("- Critical verified gotcha"),
+        "user_verified rule must be prioritized over older active rule:\n{}",
+        prioritized
+    );
+    assert!(
+        !prioritized.contains("Old active rule"),
+        "Older active rule should be dropped when budget is tight:\n{}",
+        prioritized
+    );
+}
+
+#[test]
+fn test_fact_lifecycle_cli_and_engine_rules() {
+    let dir = tempdir().expect("Failed to create tempdir");
+    let home = dir.path();
+    let exe = env!("CARGO_BIN_EXE_experienced-llms");
+
+    // 1. Initialize
+    let init = Command::new(exe)
+        .args(["init", "--yes", "--llm", "sh", "--skill-dir"])
+        .arg(home.join("skill"))
+        .env("EXPERIENCED_LLMS_HOME", home)
+        .output()
+        .expect("Failed to run init");
+    assert!(init.status.success());
+
+    // Seed today's consolidation record so `log` doesn't trigger autoconsolidate against dummy `sh`
+    {
+        let conn = db::get_connection(Some(&home.join("memory.db"))).expect("Open DB");
+        let today_rfc = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        conn.execute(
+            "INSERT INTO consolidations (consolidated_at, engine_type, facts_processed, facts_superseded, summary_of_changes) VALUES (?, 'test', 0, 0, 'Today test')",
+            rusqlite::params![today_rfc],
+        )
+        .expect("Seed consolidation");
+    }
+
+    // 2. Log a fact twice -> duplicate guard should bump instead of inserting 2 rows
+    for _ in 0..2 {
+        let log_out = Command::new(exe)
+            .args([
+                "log",
+                "Always use wsl npm",
+                "--category",
+                "user_preference",
+                "--scope",
+                "global",
+            ])
+            .env("EXPERIENCED_LLMS_HOME", home)
+            .output()
+            .expect("Failed to run log");
+        assert!(
+            log_out.status.success(),
+            "log failed: stdout={}, stderr={}",
+            String::from_utf8_lossy(&log_out.stdout),
+            String::from_utf8_lossy(&log_out.stderr)
+        );
+    }
+
+    let list_json = Command::new(exe)
+        .args(["facts", "list", "--json"])
+        .env("EXPERIENCED_LLMS_HOME", home)
+        .output()
+        .expect("Failed to run facts list");
+    assert!(list_json.status.success());
+    let parsed: Vec<MemoryFact> =
+        serde_json::from_slice(&list_json.stdout).expect("Valid JSON array from facts list");
+    assert_eq!(
+        parsed.len(),
+        1,
+        "Duplicate log must not create a second row"
+    );
+    let id1 = parsed[0].id.unwrap();
+
+    // 3. Log a second fact and test search, edit, verify, supersede, delete + EXPERIENCE.md sync
+    let log2 = Command::new(exe)
+        .args([
+            "log",
+            "Check cargo clippy before commit",
+            "--category",
+            "defensive_heuristic",
+        ])
+        .env("EXPERIENCED_LLMS_HOME", home)
+        .output()
+        .expect("Failed to run log2");
+    assert!(log2.status.success());
+
+    let search_out = Command::new(exe)
+        .args(["facts", "search", "clippy"])
+        .env("EXPERIENCED_LLMS_HOME", home)
+        .output()
+        .expect("Failed to run facts search");
+    assert!(search_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&search_out.stdout).contains("Check cargo clippy before commit")
+    );
+
+    let edit_out = Command::new(exe)
+        .args([
+            "facts",
+            "edit",
+            &id1.to_string(),
+            "--statement",
+            "Always run npm inside WSL",
+        ])
+        .env("EXPERIENCED_LLMS_HOME", home)
+        .output()
+        .expect("Failed to run facts edit");
+    assert!(edit_out.status.success());
+    let exp_after_edit =
+        fs::read_to_string(home.join("EXPERIENCE.md")).expect("EXPERIENCE.md should exist");
+    assert!(exp_after_edit.contains("Always run npm inside WSL"));
+
+    let verify_out = Command::new(exe)
+        .args(["facts", "verify", &id1.to_string()])
+        .env("EXPERIENCED_LLMS_HOME", home)
+        .output()
+        .expect("Failed to run facts verify");
+    assert!(verify_out.status.success());
+
+    // Archive stale facts test: user_verified must survive, old low-confidence active must archive
+    let conn = db::get_connection(Some(&home.join("memory.db"))).expect("Open DB");
+    let mut stale = MemoryFact::new(FactCategory::ProjectGotcha, "Old stale rule");
+    stale.confidence = 0.3;
+    let stale_id = db::insert_fact(&conn, &stale).expect("Insert stale");
+    conn.execute(
+        "UPDATE memory_facts SET updated_at = datetime('now', '-120 days') WHERE id IN (?1, ?2)",
+        rusqlite::params![id1, stale_id],
+    )
+    .expect("Backdate timestamps");
+    let archived_count = db::archive_stale_facts(&conn, 90).expect("Archive stale");
+    assert_eq!(archived_count, 1);
+    assert_eq!(
+        db::get_fact_by_id(&conn, id1).unwrap().unwrap().status,
+        FactStatus::UserVerified
+    );
+    assert_eq!(
+        db::get_fact_by_id(&conn, stale_id).unwrap().unwrap().status,
+        FactStatus::Archived
+    );
+
+    // Supersede and delete via CLI
+    let supersede_out = Command::new(exe)
+        .args([
+            "facts",
+            "supersede",
+            &stale_id.to_string(),
+            &id1.to_string(),
+        ])
+        .env("EXPERIENCED_LLMS_HOME", home)
+        .output()
+        .expect("Failed to run facts supersede");
+    assert!(supersede_out.status.success());
+
+    let delete_out = Command::new(exe)
+        .args(["facts", "delete", &stale_id.to_string()])
+        .env("EXPERIENCED_LLMS_HOME", home)
+        .output()
+        .expect("Failed to run facts delete");
+    assert!(delete_out.status.success());
+    assert!(db::get_fact_by_id(&conn, stale_id).unwrap().is_none());
 }

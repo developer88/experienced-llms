@@ -1,5 +1,4 @@
 use clap::{Parser, Subcommand};
-use std::fs;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -150,32 +149,90 @@ pub enum Commands {
         max_words: Option<usize>,
     },
 
-    /// Extract facts from a session transcript file
-    #[command(hide = true)]
-    Extract {
-        #[arg(short = 'f', long = "file")]
-        file: Option<PathBuf>,
+    /// Inspect, search, edit, verify, supersede, or delete stored memory facts
+    Facts {
+        #[command(subcommand)]
+        action: FactsAction,
+    },
+}
 
-        #[arg(short = 't', long = "text")]
-        text: Option<String>,
+#[derive(Subcommand, Debug)]
+pub enum FactsAction {
+    /// List stored memory facts
+    List {
+        /// Filter by status (active, superseded, archived, user_verified, all)
+        #[arg(long = "status")]
+        status: Option<String>,
 
-        #[arg(short = 's', long = "session-id")]
-        session_id: Option<String>,
+        /// Filter by category
+        #[arg(long = "category")]
+        category: Option<String>,
 
-        #[arg(long = "scope", default_value = "global")]
-        scope: String,
+        /// Filter by scope
+        #[arg(long = "scope")]
+        scope: Option<String>,
 
-        #[arg(long = "llm")]
-        llm: Option<String>,
+        /// Output as JSON
+        #[arg(long = "json")]
+        json: bool,
     },
 
-    /// Synthesize JIT skills
-    #[command(hide = true)]
-    CompileSkills,
+    /// Search facts by rule statement or context reason
+    Search {
+        /// Search query
+        query: String,
 
-    /// Display context
-    #[command(hide = true)]
-    ShowContext,
+        /// Output as JSON
+        #[arg(long = "json")]
+        json: bool,
+    },
+
+    /// Delete (or archive) a fact by ID
+    Delete {
+        /// Fact ID
+        id: i64,
+
+        /// Soft-archive instead of permanently deleting
+        #[arg(long = "archive")]
+        archive: bool,
+    },
+
+    /// Edit an existing fact by ID
+    Edit {
+        /// Fact ID
+        id: i64,
+
+        /// Updated rule statement
+        #[arg(long = "statement")]
+        statement: Option<String>,
+
+        /// Updated category
+        #[arg(long = "category")]
+        category: Option<String>,
+
+        /// Updated scope
+        #[arg(long = "scope")]
+        scope: Option<String>,
+
+        /// Updated context reason (pass "" to clear)
+        #[arg(long = "reason")]
+        reason: Option<String>,
+    },
+
+    /// Promote a fact to user_verified status
+    Verify {
+        /// Fact ID
+        id: i64,
+    },
+
+    /// Manually mark an older fact as superseded by a newer fact
+    Supersede {
+        /// ID of the older fact to supersede
+        old_id: i64,
+
+        /// ID of the newer replacement fact
+        new_id: i64,
+    },
 }
 
 pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
@@ -376,7 +433,6 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                     println!("Last Consolidation: {}", last_cons);
 
                     let facts = db::get_active_facts(&conn, None).unwrap_or_default();
-                    let skills = db::get_active_skills(&conn).unwrap_or_default();
 
                     println!("\n=== Active Memory Facts ===");
                     if facts.is_empty() {
@@ -394,13 +450,6 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         if facts.len() > 15 {
                             println!("  ... and {} more.", facts.len() - 15);
-                        }
-                    }
-
-                    if !skills.is_empty() {
-                        println!("\n=== Auto-Synthesized Skills ===");
-                        for s in &skills {
-                            println!("  * {} ({})", s.key, s.file_path);
                         }
                     }
                 }
@@ -490,23 +539,174 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        Commands::Extract { .. } => {
-            println!("Extraction completed (0 facts extracted)");
-        }
-
-        Commands::CompileSkills => {
+        Commands::Facts { action } => {
             let conn = db::get_connection(None)?;
-            let skills = db::get_active_skills(&conn).unwrap_or_default();
-            println!("Generated {} skills.", skills.len());
-        }
+            match action {
+                FactsAction::List {
+                    status,
+                    category,
+                    scope,
+                    json,
+                } => {
+                    if let Some(ref st) = status {
+                        let lower = st.trim().to_lowercase();
+                        if !matches!(
+                            lower.as_str(),
+                            "active" | "superseded" | "archived" | "user_verified" | "all"
+                        ) {
+                            eprintln!(
+                                "[-] Invalid status '{}'. Must be one of: active, superseded, archived, user_verified, all.",
+                                st
+                            );
+                            std::process::exit(1);
+                        }
+                    }
+                    if let Some(ref cat) = category {
+                        if FactCategory::from_str(cat).is_err() {
+                            eprintln!(
+                                "[-] Invalid category '{}'. Valid categories: defensive_heuristic, user_preference, technical_decision, mistake_correction, project_gotcha.",
+                                cat
+                            );
+                            std::process::exit(1);
+                        }
+                    }
+                    let facts = db::list_facts(
+                        &conn,
+                        status.as_deref(),
+                        category.as_deref(),
+                        scope.as_deref(),
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&facts)?);
+                    } else if facts.is_empty() {
+                        println!("No matching facts found.");
+                    } else {
+                        for f in &facts {
+                            let id_str = f.id.map(|i| format!("#{}", i)).unwrap_or_default();
+                            println!(
+                                "{} [{}] [{}] ({}) (conf: {:.2}): {}",
+                                id_str,
+                                f.status.as_str(),
+                                f.category.as_str(),
+                                f.scope,
+                                f.confidence,
+                                f.rule_statement
+                            );
+                        }
+                    }
+                }
 
-        Commands::ShowContext => {
-            let master_path = config::get_master_experience_file();
-            if master_path.exists() {
-                let content = fs::read_to_string(&master_path)?;
-                print!("{}", content);
-            } else {
-                println!("No compiled context found.");
+                FactsAction::Search { query, json } => {
+                    let facts = db::search_facts(&conn, &query)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&facts)?);
+                    } else if facts.is_empty() {
+                        println!("No facts matching '{}'.", query);
+                    } else {
+                        for f in &facts {
+                            let id_str = f.id.map(|i| format!("#{}", i)).unwrap_or_default();
+                            println!(
+                                "{} [{}] [{}] ({}): {}",
+                                id_str,
+                                f.status.as_str(),
+                                f.category.as_str(),
+                                f.scope,
+                                f.rule_statement
+                            );
+                        }
+                    }
+                }
+
+                FactsAction::Delete { id, archive } => {
+                    let affected = db::delete_fact(&conn, id, archive)?;
+                    if affected == 0 {
+                        eprintln!("[-] Fact #{} not found.", id);
+                        std::process::exit(1);
+                    }
+                    let _ = renderer::rebuild_master_experience(None, None)?;
+                    if archive {
+                        println!("[✓] Archived fact #{} and rebuilt EXPERIENCE.md.", id);
+                    } else {
+                        println!("[✓] Deleted fact #{} and rebuilt EXPERIENCE.md.", id);
+                    }
+                }
+
+                FactsAction::Edit {
+                    id,
+                    statement,
+                    category,
+                    scope,
+                    reason,
+                } => {
+                    let parsed_cat = match category {
+                        Some(ref c) => match FactCategory::from_str(c) {
+                            Ok(fc) => Some(fc),
+                            Err(e) => {
+                                eprintln!("[-] Invalid category: {}", e);
+                                std::process::exit(1);
+                            }
+                        },
+                        None => None,
+                    };
+                    if statement.is_none()
+                        && parsed_cat.is_none()
+                        && scope.is_none()
+                        && reason.is_none()
+                    {
+                        eprintln!(
+                            "[-] Provide at least one field to edit (--statement, --category, --scope, --reason)."
+                        );
+                        std::process::exit(1);
+                    }
+                    let affected = db::edit_fact(
+                        &conn,
+                        id,
+                        statement.as_deref(),
+                        parsed_cat,
+                        scope.as_deref(),
+                        reason.as_deref(),
+                    )?;
+                    if affected == 0 {
+                        eprintln!("[-] Fact #{} not found.", id);
+                        std::process::exit(1);
+                    }
+                    let _ = renderer::rebuild_master_experience(None, None)?;
+                    println!("[✓] Updated fact #{} and rebuilt EXPERIENCE.md.", id);
+                }
+
+                FactsAction::Verify { id } => {
+                    let affected = db::verify_fact(&conn, id)?;
+                    if affected == 0 {
+                        eprintln!("[-] Fact #{} not found.", id);
+                        std::process::exit(1);
+                    }
+                    let _ = renderer::rebuild_master_experience(None, None)?;
+                    println!(
+                        "[✓] Verified fact #{} (user_verified) and rebuilt EXPERIENCE.md.",
+                        id
+                    );
+                }
+
+                FactsAction::Supersede { old_id, new_id } => {
+                    if old_id == new_id {
+                        eprintln!("[-] old_id and new_id cannot be the same (#{}).", old_id);
+                        std::process::exit(1);
+                    }
+                    if db::get_fact_by_id(&conn, old_id)?.is_none() {
+                        eprintln!("[-] Fact #{} not found.", old_id);
+                        std::process::exit(1);
+                    }
+                    if db::get_fact_by_id(&conn, new_id)?.is_none() {
+                        eprintln!("[-] Replacement fact #{} not found.", new_id);
+                        std::process::exit(1);
+                    }
+                    db::supersede_fact(&conn, old_id, new_id)?;
+                    let _ = renderer::rebuild_master_experience(None, None)?;
+                    println!(
+                        "[✓] Marked fact #{} as superseded by #{} and rebuilt EXPERIENCE.md.",
+                        old_id, new_id
+                    );
+                }
             }
         }
     }

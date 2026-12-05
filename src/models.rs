@@ -210,26 +210,6 @@ impl ConsolidationAudit {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkillFile {
-    pub key: String,
-    pub file_path: String,
-    pub role_description: String,
-    pub rules_summary: String,
-    #[serde(default)]
-    pub token_count: i64,
-    #[serde(default = "default_skill_status")]
-    pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<String>,
-}
-
-fn default_skill_status() -> String {
-    "active".to_string()
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionExtractResult {
     pub session_id: String,

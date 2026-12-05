@@ -42,6 +42,18 @@ pub fn log_intraday(
     fact.status = FactStatus::Active;
     fact.is_consolidated = 0;
 
+    if let Some(existing) =
+        db::find_duplicate_active_fact(&conn, fact.category, &fact.scope, &fact.rule_statement)?
+    {
+        if let Some(existing_id) = existing.id {
+            db::bump_fact_duplicate(&conn, existing_id, fact.context_reason.as_deref())?;
+            if let Some(refreshed) = db::get_fact_by_id(&conn, existing_id)? {
+                return Ok(refreshed);
+            }
+        }
+        return Ok(existing);
+    }
+
     let row_id = db::insert_fact(&conn, &fact)?;
     fact.id = Some(row_id);
 

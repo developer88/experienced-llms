@@ -221,6 +221,24 @@ impl InterdayConsolidator {
         engine_type: &str,
         expected_pending_ids: Option<&[i64]>,
     ) -> Result<(PathBuf, String), Box<dyn std::error::Error>> {
+        let limit_words = config::load_config().max_experience_words;
+        self.apply_consolidation_json_with_limit(
+            conn,
+            consolidation_json,
+            engine_type,
+            expected_pending_ids,
+            Some(limit_words),
+        )
+    }
+
+    pub fn apply_consolidation_json_with_limit(
+        &self,
+        conn: &mut rusqlite::Connection,
+        consolidation_json: &str,
+        engine_type: &str,
+        expected_pending_ids: Option<&[i64]>,
+        max_words: Option<usize>,
+    ) -> Result<(PathBuf, String), Box<dyn std::error::Error>> {
         let cleaned_json = strip_markdown_fences(consolidation_json);
         let payload: ConsolidationResultPayload = serde_json::from_str(cleaned_json)
             .map_err(|e| format!("Failed to parse consolidation JSON payload: {}", e))?;
@@ -231,8 +249,12 @@ impl InterdayConsolidator {
             );
         }
 
-        // Clean markdown to guarantee zero token waste
-        let cleaned_md = renderer::clean_markdown_experience(&payload.updated_experience_markdown);
+        // Clean markdown and enforce max_words without destroying Markdown structure
+        let limit_words = max_words.unwrap_or_else(|| config::load_config().max_experience_words);
+        let cleaned_md = renderer::truncate_markdown_preserving_structure(
+            &payload.updated_experience_markdown,
+            limit_words,
+        );
 
         let master_path = self.master_experience_file();
         if self.home_dir.is_none() {
@@ -352,6 +374,9 @@ impl InterdayConsolidator {
             let _ = renderer::rebuild_master_experience(db_path, max_words);
         }
 
+        // Auto-archive stale (>90d) low-confidence or unconsolidated active facts while preserving user_verified rules
+        let _ = db::archive_stale_facts(&conn, 90);
+
         let (sys_prompt_opt, user_prompt_opt, meta) =
             self.build_consolidation_prompt(&conn, target_date, max_words)?;
 
@@ -382,11 +407,12 @@ impl InterdayConsolidator {
         }
 
         let engine_type = engine_type_override.unwrap_or("llm");
-        self.apply_consolidation_json(
+        self.apply_consolidation_json_with_limit(
             &mut conn,
             &raw_response,
             engine_type,
             Some(&meta.pending_fact_ids),
+            max_words,
         )
     }
 }

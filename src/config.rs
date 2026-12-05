@@ -115,60 +115,12 @@ pub fn get_template_file() -> PathBuf {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
-    #[serde(default = "default_provider")]
-    pub provider: String,
-    #[serde(default)]
-    pub gemini_api_key: String,
-    #[serde(default = "default_gemini_model")]
-    pub gemini_model: String,
-    #[serde(default)]
-    pub claude_api_key: String,
-    #[serde(default = "default_claude_model")]
-    pub claude_model: String,
-    #[serde(default)]
-    pub openai_api_key: String,
-    #[serde(default = "default_openai_model")]
-    pub openai_model: String,
-    #[serde(default = "default_openai_base_url")]
-    pub openai_base_url: String,
-    #[serde(default = "default_ollama_base_url")]
-    pub ollama_base_url: String,
-    #[serde(default = "default_ollama_model")]
-    pub ollama_model: String,
     #[serde(default = "default_max_experience_words")]
     pub max_experience_words: usize,
     #[serde(default)]
     pub external_llm_cmd: Option<String>,
     #[serde(default)]
     pub skill_dir: Option<String>,
-}
-
-fn default_provider() -> String {
-    "gemini".to_string()
-}
-
-fn default_gemini_model() -> String {
-    "gemini-1.5-flash".to_string()
-}
-
-fn default_claude_model() -> String {
-    "claude-3-5-sonnet-latest".to_string()
-}
-
-fn default_openai_model() -> String {
-    "gpt-4o-mini".to_string()
-}
-
-fn default_openai_base_url() -> String {
-    "https://api.openai.com/v1".to_string()
-}
-
-fn default_ollama_base_url() -> String {
-    "http://localhost:11434".to_string()
-}
-
-fn default_ollama_model() -> String {
-    "qwen2.5-coder:7b".to_string()
 }
 
 fn default_max_experience_words() -> usize {
@@ -178,18 +130,6 @@ fn default_max_experience_words() -> usize {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            provider: default_provider(),
-            gemini_api_key: String::new(),
-            gemini_model: env::var("GEMINI_MODEL").unwrap_or_else(|_| default_gemini_model()),
-            claude_api_key: String::new(),
-            claude_model: env::var("CLAUDE_MODEL").unwrap_or_else(|_| default_claude_model()),
-            openai_api_key: String::new(),
-            openai_model: env::var("OPENAI_MODEL").unwrap_or_else(|_| default_openai_model()),
-            openai_base_url: env::var("OPENAI_BASE_URL")
-                .unwrap_or_else(|_| default_openai_base_url()),
-            ollama_base_url: env::var("OLLAMA_BASE_URL")
-                .unwrap_or_else(|_| default_ollama_base_url()),
-            ollama_model: env::var("OLLAMA_MODEL").unwrap_or_else(|_| default_ollama_model()),
             max_experience_words: default_max_experience_words(),
             external_llm_cmd: env::var("EXPERIENCED_LLMS_EXTERNAL_CMD")
                 .ok()
@@ -231,51 +171,13 @@ pub fn load_config_from_disk() -> Config {
 }
 
 pub fn load_config() -> Config {
-    let mut config = load_config_from_disk();
-
-    // Apply environment variable overrides if present
-    if let Ok(key) = env::var("GEMINI_API_KEY") {
-        if !key.trim().is_empty() {
-            config.gemini_api_key = key;
-        }
-    }
-    if let Ok(key) = env::var("ANTHROPIC_API_KEY") {
-        if !key.trim().is_empty() {
-            config.claude_api_key = key;
-        }
-    }
-    if let Ok(key) = env::var("OPENAI_API_KEY") {
-        if !key.trim().is_empty() {
-            config.openai_api_key = key;
-        }
-    }
-    config
+    load_config_from_disk()
 }
 
 pub fn save_config(config: &Config) -> std::io::Result<()> {
     ensure_directories()?;
-    let disk_cfg = load_config_from_disk();
-    let mut to_save = config.clone();
-
-    // Never persist env-var-sourced API keys into config.json
-    if let Ok(env_key) = env::var("GEMINI_API_KEY") {
-        if !env_key.trim().is_empty() && to_save.gemini_api_key == env_key {
-            to_save.gemini_api_key = disk_cfg.gemini_api_key;
-        }
-    }
-    if let Ok(env_key) = env::var("ANTHROPIC_API_KEY") {
-        if !env_key.trim().is_empty() && to_save.claude_api_key == env_key {
-            to_save.claude_api_key = disk_cfg.claude_api_key;
-        }
-    }
-    if let Ok(env_key) = env::var("OPENAI_API_KEY") {
-        if !env_key.trim().is_empty() && to_save.openai_api_key == env_key {
-            to_save.openai_api_key = disk_cfg.openai_api_key;
-        }
-    }
-
     let config_path = get_config_file();
-    let content = serde_json::to_string_pretty(&to_save).map_err(std::io::Error::other)?;
+    let content = serde_json::to_string_pretty(config).map_err(std::io::Error::other)?;
     fs::write(&config_path, content)?;
 
     #[cfg(unix)]

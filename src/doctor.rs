@@ -140,14 +140,21 @@ pub fn run_doctor_checks(home_dir_opt: Option<&Path>, db_path_opt: Option<&Path>
             Ok(raw) => match serde_json::from_str::<Config>(&raw) {
                 Ok(cfg) => {
                     let mut warnings = Vec::new();
-                    if !cfg.gemini_api_key.trim().is_empty()
-                        || !cfg.claude_api_key.trim().is_empty()
-                        || !cfg.openai_api_key.trim().is_empty()
-                    {
-                        warnings.push(
-                            "contains plaintext API key(s); prefer environment variables"
-                                .to_string(),
-                        );
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        let has_legacy_key = ["gemini_api_key", "claude_api_key", "openai_api_key"]
+                            .iter()
+                            .any(|k| {
+                                val.get(k)
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| !s.trim().is_empty())
+                                    .unwrap_or(false)
+                            });
+                        if has_legacy_key {
+                            warnings.push(
+                                "contains legacy plaintext API key(s); remove them or re-save config"
+                                    .to_string(),
+                            );
+                        }
                     }
                     #[cfg(unix)]
                     {

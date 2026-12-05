@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::config;
-use crate::models::{ConsolidationAudit, MemoryFact, ParseEnumError, SkillFile};
+use crate::models::{ConsolidationAudit, FactCategory, MemoryFact, ParseEnumError};
 
 pub const BASELINE_VERSION: &str = "001_1_0_0rc3_baseline";
 pub const BASELINE_SCHEMA_SQL: &str = include_str!("../schema.sql");
@@ -219,17 +219,60 @@ pub fn record_consolidation_audit(conn: &Connection, audit: &ConsolidationAudit)
     Ok(conn.last_insert_rowid())
 }
 
-/// Fetch facts by creation date (YYYY-MM-DD).
-pub fn get_facts_by_date(conn: &Connection, date_str: &str) -> Result<Vec<MemoryFact>> {
-    let sql = "SELECT id, session_id, category, scope, rule_statement, context_reason, \
-               confidence, status, is_consolidated, superseded_by, created_at, updated_at \
-               FROM memory_facts \
-               WHERE strftime('%Y-%m-%d', created_at, 'localtime') = ?1 \
-                  OR strftime('%Y-%m-%d', created_at) = ?1 \
-               ORDER BY id ASC;";
+/// Fetch a single fact by ID.
+pub fn get_fact_by_id(conn: &Connection, id: i64) -> Result<Option<MemoryFact>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, category, scope, rule_statement, context_reason, \
+                confidence, status, is_consolidated, superseded_by, created_at, updated_at \
+         FROM memory_facts WHERE id = ?1;",
+    )?;
+    let mut rows = stmt.query_map(params![id], row_to_fact)?;
+    match rows.next() {
+        Some(r) => Ok(Some(r?)),
+        None => Ok(None),
+    }
+}
 
-    let mut stmt = conn.prepare(sql)?;
-    let rows = stmt.query_map(params![date_str], row_to_fact)?;
+/// List facts with optional status, category, and scope filters.
+/// When `status_filter` is None, defaults to live facts (`active` and `user_verified`).
+/// Pass `Some("all")` to return all statuses.
+pub fn list_facts(
+    conn: &Connection,
+    status_filter: Option<&str>,
+    category_filter: Option<&str>,
+    scope_filter: Option<&str>,
+) -> Result<Vec<MemoryFact>> {
+    let mut sql = "SELECT id, session_id, category, scope, rule_statement, context_reason, \
+                   confidence, status, is_consolidated, superseded_by, created_at, updated_at \
+                   FROM memory_facts WHERE 1=1"
+        .to_string();
+    let mut bind_values: Vec<String> = Vec::new();
+
+    match status_filter.map(|s| s.trim().to_lowercase()).as_deref() {
+        None => {
+            sql.push_str(" AND status IN ('active', 'user_verified')");
+        }
+        Some("all") => {}
+        Some(s) => {
+            bind_values.push(s.to_string());
+            sql.push_str(&format!(" AND status = ?{}", bind_values.len()));
+        }
+    }
+
+    if let Some(cat) = category_filter.filter(|c| !c.trim().is_empty()) {
+        bind_values.push(cat.trim().to_lowercase());
+        sql.push_str(&format!(" AND category = ?{}", bind_values.len()));
+    }
+
+    if let Some(sc) = scope_filter.filter(|s| !s.trim().is_empty()) {
+        bind_values.push(sc.trim().to_string());
+        sql.push_str(&format!(" AND scope = ?{}", bind_values.len()));
+    }
+
+    sql.push_str(" ORDER BY id ASC;");
+    let mut stmt = conn.prepare(&sql)?;
+    let params_iter = rusqlite::params_from_iter(bind_values.iter());
+    let rows = stmt.query_map(params_iter, row_to_fact)?;
     let mut facts = Vec::new();
     for r in rows {
         facts.push(r?);
@@ -237,106 +280,154 @@ pub fn get_facts_by_date(conn: &Connection, date_str: &str) -> Result<Vec<Memory
     Ok(facts)
 }
 
-/// Upsert a skill definition into the skills table.
-pub fn upsert_skill(conn: &Connection, skill: &SkillFile) -> Result<()> {
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS skills (
-            key TEXT PRIMARY KEY,
-            file_path TEXT NOT NULL,
-            role_description TEXT NOT NULL,
-            rules_summary TEXT NOT NULL,
-            token_count INTEGER DEFAULT 0,
-            status TEXT NOT NULL DEFAULT 'active',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        );",
-        [],
-    )?;
-
-    conn.execute(
-        "INSERT INTO skills (key, file_path, role_description, rules_summary, token_count, status)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET
-            file_path=excluded.file_path,
-            role_description=excluded.role_description,
-            rules_summary=excluded.rules_summary,
-            token_count=excluded.token_count,
-            status=excluded.status,
-            updated_at=CURRENT_TIMESTAMP;",
-        params![
-            skill.key,
-            skill.file_path,
-            skill.role_description,
-            skill.rules_summary,
-            skill.token_count,
-            skill.status,
-        ],
-    )?;
-    Ok(())
-}
-
-/// Get all active skills.
-pub fn get_active_skills(conn: &Connection) -> Result<Vec<SkillFile>> {
-    let mut table_check =
-        conn.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skills';")?;
-    if !table_check.exists([])? {
-        return Ok(Vec::new());
-    }
+/// Search facts by case-insensitive substring match on `rule_statement` or `context_reason`.
+pub fn search_facts(conn: &Connection, query: &str) -> Result<Vec<MemoryFact>> {
+    let escaped = query
+        .trim()
+        .to_lowercase()
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let pattern = format!("%{}%", escaped);
 
     let mut stmt = conn.prepare(
-        "SELECT key, file_path, role_description, rules_summary, token_count, status, created_at, updated_at \
-         FROM skills WHERE status = 'active' ORDER BY key ASC;",
+        "SELECT id, session_id, category, scope, rule_statement, context_reason, \
+                confidence, status, is_consolidated, superseded_by, created_at, updated_at \
+         FROM memory_facts \
+         WHERE LOWER(rule_statement) LIKE ?1 ESCAPE '\\' \
+            OR LOWER(COALESCE(context_reason, '')) LIKE ?1 ESCAPE '\\' \
+         ORDER BY id ASC;",
     )?;
-
-    let rows = stmt.query_map([], |row| {
-        Ok(SkillFile {
-            key: row.get(0)?,
-            file_path: row.get(1)?,
-            role_description: row.get(2)?,
-            rules_summary: row.get(3)?,
-            token_count: row.get(4)?,
-            status: row.get(5)?,
-            created_at: row.get(6)?,
-            updated_at: row.get(7)?,
-        })
-    })?;
-
-    let mut skills = Vec::new();
+    let rows = stmt.query_map(params![pattern], row_to_fact)?;
+    let mut facts = Vec::new();
     for r in rows {
-        skills.push(r?);
+        facts.push(r?);
     }
-    Ok(skills)
+    Ok(facts)
 }
 
-/// Record daily consolidation summary.
-pub fn record_daily_consolidation(
+/// Find an existing live (`active` or `user_verified`) fact matching `(category, scope, LOWER(TRIM(rule_statement)))`.
+pub fn find_duplicate_active_fact(
     conn: &Connection,
-    date_str: &str,
-    file_path: &str,
-    facts_count: i64,
-    skills_updated: i64,
-) -> Result<()> {
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS daily_consolidations (
-            date TEXT PRIMARY KEY,
-            file_path TEXT NOT NULL,
-            facts_count INTEGER DEFAULT 0,
-            skills_updated INTEGER DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        );",
-        [],
+    category: FactCategory,
+    scope: &str,
+    rule_statement: &str,
+) -> Result<Option<MemoryFact>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, category, scope, rule_statement, context_reason, \
+                confidence, status, is_consolidated, superseded_by, created_at, updated_at \
+         FROM memory_facts \
+         WHERE status IN ('active', 'user_verified') \
+           AND category = ?1 \
+           AND scope = ?2 \
+           AND LOWER(TRIM(rule_statement)) = LOWER(TRIM(?3)) \
+         ORDER BY id ASC LIMIT 1;",
     )?;
+    let mut rows = stmt.query_map(
+        params![category.as_str(), scope, rule_statement],
+        row_to_fact,
+    )?;
+    match rows.next() {
+        Some(r) => Ok(Some(r?)),
+        None => Ok(None),
+    }
+}
 
+/// Bump confidence and `updated_at` on a duplicate fact instead of inserting a duplicate row.
+pub fn bump_fact_duplicate(conn: &Connection, id: i64, new_reason: Option<&str>) -> Result<()> {
+    let clean_reason = new_reason.map(|s| s.trim()).filter(|s| !s.is_empty());
     conn.execute(
-        "INSERT INTO daily_consolidations (date, file_path, facts_count, skills_updated)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(date) DO UPDATE SET
-            file_path=excluded.file_path,
-            facts_count=excluded.facts_count,
-            skills_updated=excluded.skills_updated;",
-        params![date_str, file_path, facts_count, skills_updated],
+        "UPDATE memory_facts \
+         SET confidence = MIN(1.0, confidence + 0.05), \
+             context_reason = CASE \
+                 WHEN (context_reason IS NULL OR TRIM(context_reason) = '') AND ?2 IS NOT NULL THEN ?2 \
+                 ELSE context_reason \
+             END, \
+             updated_at = CURRENT_TIMESTAMP \
+         WHERE id = ?1;",
+        params![id, clean_reason],
     )?;
     Ok(())
+}
+
+/// Edit fields of an existing fact. Returns number of rows updated.
+pub fn edit_fact(
+    conn: &Connection,
+    id: i64,
+    statement: Option<&str>,
+    category: Option<FactCategory>,
+    scope: Option<&str>,
+    reason: Option<&str>,
+) -> Result<usize> {
+    let existing = match get_fact_by_id(conn, id)? {
+        Some(f) => f,
+        None => return Ok(0),
+    };
+
+    let new_stmt = statement
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(existing.rule_statement);
+    let new_cat = category.unwrap_or(existing.category);
+    let new_scope = scope
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(existing.scope);
+    let new_reason = match reason {
+        Some(r) => {
+            let trimmed = r.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => existing.context_reason,
+    };
+
+    conn.execute(
+        "UPDATE memory_facts \
+         SET rule_statement = ?1, category = ?2, scope = ?3, context_reason = ?4, \
+             updated_at = CURRENT_TIMESTAMP \
+         WHERE id = ?5;",
+        params![new_stmt, new_cat.as_str(), new_scope, new_reason, id],
+    )
+}
+
+/// Promote a fact to `user_verified` with confidence 1.0.
+pub fn verify_fact(conn: &Connection, id: i64) -> Result<usize> {
+    conn.execute(
+        "UPDATE memory_facts \
+         SET status = 'user_verified', confidence = 1.0, updated_at = CURRENT_TIMESTAMP \
+         WHERE id = ?1;",
+        params![id],
+    )
+}
+
+/// Delete a fact (hard delete by default, or soft-archive when `archive == true`).
+pub fn delete_fact(conn: &Connection, id: i64, archive: bool) -> Result<usize> {
+    if archive {
+        conn.execute(
+            "UPDATE memory_facts SET status = 'archived', updated_at = CURRENT_TIMESTAMP WHERE id = ?1;",
+            params![id],
+        )
+    } else {
+        conn.execute("DELETE FROM memory_facts WHERE id = ?1;", params![id])
+    }
+}
+
+/// Auto-archive stale `active` facts older than `max_age_days` that are low-confidence (< 0.5)
+/// or unconsolidated. Never archives `user_verified` facts.
+pub fn archive_stale_facts(conn: &Connection, max_age_days: i64) -> Result<usize> {
+    let modifier = format!("-{} days", max_age_days.max(1));
+    conn.execute(
+        "UPDATE memory_facts \
+         SET status = 'archived', updated_at = CURRENT_TIMESTAMP \
+         WHERE status = 'active' \
+           AND updated_at <= datetime('now', ?1) \
+           AND (confidence < 0.5 OR is_consolidated = 0);",
+        params![modifier],
+    )
 }
 
 fn row_to_fact(row: &rusqlite::Row) -> Result<MemoryFact> {
