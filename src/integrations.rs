@@ -7,7 +7,12 @@ pub const EMBEDDED_SKILL_MD: &str = include_str!("../skills/experienced-llm/SKIL
 /// Returns the canonical global agent skill directory: ~/.gemini/config/skills/experienced-llms
 pub fn get_default_skill_dir() -> PathBuf {
     dirs::home_dir()
-        .map(|h| h.join(".gemini").join("config").join("skills").join("experienced-llms"))
+        .map(|h| {
+            h.join(".gemini")
+                .join("config")
+                .join("skills")
+                .join("experienced-llms")
+        })
         .unwrap_or_else(|| PathBuf::from(".gemini/config/skills/experienced-llms"))
 }
 
@@ -64,7 +69,10 @@ pub fn detect_agent_skill_dirs() -> Vec<DetectedAgentSkill> {
     if gemini_base.is_dir() {
         detected.push(DetectedAgentSkill {
             name: "Google Antigravity / Gemini",
-            path: gemini_base.join("config").join("skills").join("experienced-llms"),
+            path: gemini_base
+                .join("config")
+                .join("skills")
+                .join("experienced-llms"),
         });
     }
 
@@ -91,7 +99,10 @@ pub fn detect_agent_skill_dirs() -> Vec<DetectedAgentSkill> {
     if codeium_base.is_dir() {
         detected.push(DetectedAgentSkill {
             name: "Windsurf",
-            path: codeium_base.join("windsurf").join("skills").join("experienced-llms"),
+            path: codeium_base
+                .join("windsurf")
+                .join("skills")
+                .join("experienced-llms"),
         });
     }
 
@@ -131,9 +142,21 @@ pub fn prompt_user_for_skill_dir() -> io::Result<Option<PathBuf>> {
 
     // Case 2: Multiple detected, or none detected, or user declined single detected
     let default_options = [
-        ("Google Antigravity / Gemini", home.join(".gemini").join("config").join("skills").join("experienced-llms")),
-        ("Claude Code", home.join(".claude").join("skills").join("experienced-llms")),
-        ("Cursor", home.join(".cursor").join("skills").join("experienced-llms")),
+        (
+            "Google Antigravity / Gemini",
+            home.join(".gemini")
+                .join("config")
+                .join("skills")
+                .join("experienced-llms"),
+        ),
+        (
+            "Claude Code",
+            home.join(".claude").join("skills").join("experienced-llms"),
+        ),
+        (
+            "Cursor",
+            home.join(".cursor").join("skills").join("experienced-llms"),
+        ),
     ];
 
     println!("\nWhere should the agent skill (SKILL.md) be installed?");
@@ -146,7 +169,11 @@ pub fn prompt_user_for_skill_dir() -> io::Result<Option<PathBuf>> {
     println!("  [s] Skip skill installation");
 
     let default_idx = if !detected.is_empty() {
-        default_options.iter().position(|(_, p)| *p == detected[0].path).map(|i| i + 1).unwrap_or(1)
+        default_options
+            .iter()
+            .position(|(_, p)| *p == detected[0].path)
+            .map(|i| i + 1)
+            .unwrap_or(1)
     } else {
         1
     };
@@ -170,7 +197,10 @@ pub fn prompt_user_for_skill_dir() -> io::Result<Option<PathBuf>> {
                     let resolved = crate::config::resolve_path(custom.trim());
                     Ok(Some(resolved))
                 } else {
-                    println!("[*] No path entered, defaulting to: {}", default_options[default_idx - 1].1.display());
+                    println!(
+                        "[*] No path entered, defaulting to: {}",
+                        default_options[default_idx - 1].1.display()
+                    );
                     Ok(Some(default_options[default_idx - 1].1.clone()))
                 }
             }
@@ -183,7 +213,11 @@ pub fn prompt_user_for_skill_dir() -> io::Result<Option<PathBuf>> {
                     let resolved = crate::config::resolve_path(other);
                     Ok(Some(resolved))
                 } else {
-                    println!("[*] Unrecognized choice '{}', defaulting to: {}", other, default_options[default_idx - 1].1.display());
+                    println!(
+                        "[*] Unrecognized choice '{}', defaulting to: {}",
+                        other,
+                        default_options[default_idx - 1].1.display()
+                    );
                     Ok(Some(default_options[default_idx - 1].1.clone()))
                 }
             }
@@ -233,7 +267,10 @@ pub fn ensure_skill_with_prompt(
     if skill_file.exists() {
         let existing = fs::read_to_string(&skill_file)?;
         if existing.trim() == EMBEDDED_SKILL_MD.trim() {
-            println!("[✓] Agent skill is already up to date: {}", skill_file.display());
+            println!(
+                "[✓] Agent skill is already up to date: {}",
+                skill_file.display()
+            );
             return Ok(None);
         }
 
@@ -255,23 +292,32 @@ pub fn ensure_skill_with_prompt(
 }
 
 /// Install/sync canonical agent skill using the embedded SKILL.md asset
-pub fn install_antigravity(target_dir: Option<&Path>) -> Result<String, Box<dyn std::error::Error>> {
+pub fn install_antigravity(
+    target_dir: Option<&Path>,
+) -> Result<String, Box<dyn std::error::Error>> {
     ensure_skill_with_prompt(target_dir, true)?;
     let dest_dir = target_dir
         .map(|p| p.to_path_buf())
         .or_else(crate::config::get_configured_skill_dir)
         .unwrap_or_else(get_default_skill_dir);
-    Ok(format!("Agent skill installed: {}", dest_dir.join("SKILL.md").display()))
+    Ok(format!(
+        "Agent skill installed: {}",
+        dest_dir.join("SKILL.md").display()
+    ))
 }
 
 /// Installs canonical agent skill. Modifying workspace project files (CLAUDE.md, AGENTS.md,
 /// .cursorrules, copilot-instructions.md) has been completely discontinued.
 pub fn auto_detect_and_install_all(_workspace: Option<&Path>) -> Vec<String> {
     let mut results = Vec::new();
-    if let Ok(_) = ensure_skill_with_prompt(None, true) {
-        let skill_dir = crate::config::get_configured_skill_dir().unwrap_or_else(get_default_skill_dir);
+    if ensure_skill_with_prompt(None, true).is_ok() {
+        let skill_dir =
+            crate::config::get_configured_skill_dir().unwrap_or_else(get_default_skill_dir);
         let skill_file = skill_dir.join("SKILL.md");
-        results.push(format!("[+] Installed agent skill: {}", skill_file.display()));
+        results.push(format!(
+            "[+] Installed agent skill: {}",
+            skill_file.display()
+        ));
     }
     results
 }

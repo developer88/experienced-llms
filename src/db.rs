@@ -191,11 +191,7 @@ pub fn mark_facts_consolidated(conn: &Connection, fact_ids: &[i64]) -> Result<us
         return Ok(0);
     }
 
-    let placeholders = fact_ids
-        .iter()
-        .map(|_| "?")
-        .collect::<Vec<_>>()
-        .join(",");
+    let placeholders = fact_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
     let sql = format!(
         "UPDATE memory_facts \
          SET is_consolidated = 1, updated_at = CURRENT_TIMESTAMP \
@@ -209,10 +205,7 @@ pub fn mark_facts_consolidated(conn: &Connection, fact_ids: &[i64]) -> Result<us
 }
 
 /// Record a consolidation audit entry.
-pub fn record_consolidation_audit(
-    conn: &Connection,
-    audit: &ConsolidationAudit,
-) -> Result<i64> {
+pub fn record_consolidation_audit(conn: &Connection, audit: &ConsolidationAudit) -> Result<i64> {
     conn.execute(
         "INSERT INTO consolidations (engine_type, facts_processed, facts_superseded, summary_of_changes)
          VALUES (?, ?, ?, ?);",
@@ -284,7 +277,8 @@ pub fn upsert_skill(conn: &Connection, skill: &SkillFile) -> Result<()> {
 
 /// Get all active skills.
 pub fn get_active_skills(conn: &Connection) -> Result<Vec<SkillFile>> {
-    let mut table_check = conn.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skills';")?;
+    let mut table_check =
+        conn.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skills';")?;
     if !table_check.exists([])? {
         return Ok(Vec::new());
     }

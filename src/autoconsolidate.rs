@@ -1,6 +1,7 @@
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use crate::config;
@@ -30,46 +31,57 @@ impl ConsolidationLock {
     pub fn try_acquire(home_dir: &Path) -> Result<Option<Self>, Box<dyn std::error::Error>> {
         fs::create_dir_all(home_dir)?;
         let lock_path = home_dir.join("consolidation.lock");
-        let now_unix = Utc::now().timestamp();
 
-        if lock_path.exists() {
-            let mut is_active = false;
-            if let Ok(content) = fs::read_to_string(&lock_path) {
-                if let Ok(meta) = serde_json::from_str::<LockMetadata>(&content) {
-                    if now_unix < meta.expires_at_unix {
-                        is_active = true;
-                    }
-                } else if let Ok(file_meta) = fs::metadata(&lock_path) {
-                    if let Ok(modified) = file_meta.modified() {
-                        if let Ok(elapsed) = modified.elapsed() {
-                            if elapsed.as_secs() < LOCK_EXPIRATION_SECS as u64 {
+        for _attempt in 0..3 {
+            let now_unix = Utc::now().timestamp();
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(mut file) => {
+                    let now = Local::now();
+                    let meta = LockMetadata {
+                        locked_at: now.to_rfc3339(),
+                        expires_at_unix: now_unix + LOCK_EXPIRATION_SECS,
+                        pid: std::process::id(),
+                    };
+                    let json = serde_json::to_string_pretty(&meta)?;
+                    file.write_all(json.as_bytes())?;
+                    file.sync_all()?;
+                    return Ok(Some(Self {
+                        lock_path,
+                        acquired: true,
+                    }));
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    let mut is_active = false;
+                    if let Ok(content) = fs::read_to_string(&lock_path) {
+                        if let Ok(meta) = serde_json::from_str::<LockMetadata>(&content) {
+                            if now_unix < meta.expires_at_unix {
                                 is_active = true;
+                            }
+                        } else if let Ok(file_meta) = fs::metadata(&lock_path) {
+                            if let Ok(modified) = file_meta.modified() {
+                                if let Ok(elapsed) = modified.elapsed() {
+                                    if elapsed.as_secs() < LOCK_EXPIRATION_SECS as u64 {
+                                        is_active = true;
+                                    }
+                                }
                             }
                         }
                     }
+                    if is_active {
+                        return Ok(None);
+                    }
+                    // Lock is expired (> 20 mins) or stale; remove and retry atomic create_new
+                    let _ = fs::remove_file(&lock_path);
                 }
+                Err(e) => return Err(Box::new(e)),
             }
-            if is_active {
-                return Ok(None);
-            }
-            // Lock is expired (> 20 mins) or stale; remove it safely
-            let _ = fs::remove_file(&lock_path);
         }
 
-        let now = Local::now();
-        let meta = LockMetadata {
-            locked_at: now.to_rfc3339(),
-            expires_at_unix: now_unix + LOCK_EXPIRATION_SECS,
-            pid: std::process::id(),
-        };
-
-        let json = serde_json::to_string_pretty(&meta)?;
-        fs::write(&lock_path, json)?;
-
-        Ok(Some(Self {
-            lock_path,
-            acquired: true,
-        }))
+        Ok(None)
     }
 
     /// Releases the lock upon successful consolidation.
@@ -143,9 +155,8 @@ pub fn parse_consolidation_date(raw: &str) -> Option<NaiveDate> {
 pub fn get_last_consolidation_date(
     conn: &rusqlite::Connection,
 ) -> Result<Option<NaiveDate>, rusqlite::Error> {
-    let mut stmt = conn.prepare(
-        "SELECT consolidated_at FROM consolidations ORDER BY id DESC LIMIT 1;"
-    )?;
+    let mut stmt =
+        conn.prepare("SELECT consolidated_at FROM consolidations ORDER BY id DESC LIMIT 1;")?;
     let mut rows = stmt.query([])?;
     if let Some(row) = rows.next()? {
         let raw_ts: String = row.get(0)?;

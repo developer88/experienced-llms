@@ -12,8 +12,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Rust toolchain for Rust engine tests
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+# Install Rust toolchain, rustfmt, clippy, and cargo-audit for Rust engine tests & gates
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal \
+    && /root/.cargo/bin/rustup component add rustfmt clippy \
+    && /root/.cargo/bin/cargo install cargo-audit --locked
 ENV PATH="/root/.cargo/bin:${PATH}"
 
 WORKDIR /workspace

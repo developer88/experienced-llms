@@ -20,8 +20,8 @@ usage() {
     echo "Examples:"
     echo "  $0 test"
     echo "  $0 build"
-    echo "  $0 publish 1.0.0rc4 'Release 1.0.0rc4' docs/RELEASE_NOTES_rc4.md"
-    echo "  $0 all 1.0.0rc4"
+    echo "  $0 publish 1.1.0 'Release 1.1.0' CHANGELOG.md"
+    echo "  $0 all 1.1.0"
     exit 1
 }
 
@@ -41,7 +41,7 @@ case "${CMD}" in
     all)
         if [ $# -lt 1 ]; then
             echo "[-] Error: 'all' requires a release tag argument."
-            echo "    Example: $0 all 1.0.0rc4"
+            echo "    Example: $0 all 1.1.0"
             exit 1
         fi
         echo "=== [1/3] Running Container Tests ==="

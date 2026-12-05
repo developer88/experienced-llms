@@ -18,11 +18,7 @@ pub fn log_intraday(
     db_path: Option<&Path>,
 ) -> Result<MemoryFact> {
     config::ensure_directories().map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(
-            0,
-            rusqlite::types::Type::Text,
-            Box::new(e),
-        )
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
     })?;
 
     let now = Local::now();
@@ -40,7 +36,9 @@ pub fn log_intraday(
     let mut fact = MemoryFact::new(category, rule_statement);
     fact.session_id = Some(actual_session_id);
     fact.scope = actual_scope;
-    fact.context_reason = context_reason.filter(|s| !s.trim().is_empty()).map(|s| s.to_string());
+    fact.context_reason = context_reason
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string());
     fact.status = FactStatus::Active;
     fact.is_consolidated = 0;
 

@@ -1,12 +1,12 @@
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use serde::{Deserialize, Serialize};
 
 use crate::config;
+use crate::consolidator::prompt_template;
 use crate::db;
 use crate::llm_client::LLMClient;
 use crate::renderer;
-use crate::consolidator::prompt_template;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConsolidationMetadata {
@@ -57,6 +57,9 @@ pub fn strip_markdown_fences(input: &str) -> &str {
     s.trim()
 }
 
+pub type ConsolidationPromptResult =
+    Result<(Option<String>, Option<String>, ConsolidationMetadata), Box<dyn std::error::Error>>;
+
 pub struct InterdayConsolidator {
     pub llm_client: Option<Box<dyn LLMClient>>,
     pub home_dir: Option<PathBuf>,
@@ -89,13 +92,14 @@ impl InterdayConsolidator {
         conn: &rusqlite::Connection,
         target_date: Option<&str>,
         max_words: Option<usize>,
-    ) -> Result<(Option<String>, Option<String>, ConsolidationMetadata), Box<dyn std::error::Error>> {
+    ) -> ConsolidationPromptResult {
         let cfg = config::load_config();
         let limit_words = max_words.unwrap_or(cfg.max_experience_words);
 
         let master_file = self.master_experience_file();
         let master_content = if master_file.exists() {
-            fs::read_to_string(&master_file).unwrap_or_else(|_| "# Master AI Experience\n\n*(Initial empty state)*".to_string())
+            fs::read_to_string(&master_file)
+                .unwrap_or_else(|_| "# Master AI Experience\n\n*(Initial empty state)*".to_string())
         } else {
             "# Master AI Experience\n\n*(Initial empty state)*".to_string()
         };
@@ -191,39 +195,53 @@ impl InterdayConsolidator {
         Ok((Some(system_prompt), Some(user_prompt), metadata))
     }
 
+    pub fn apply_consolidation_from_file(
+        &self,
+        conn: &mut rusqlite::Connection,
+        file_path: &Path,
+        engine_type: &str,
+    ) -> Result<(PathBuf, String), Box<dyn std::error::Error>> {
+        let content = fs::read_to_string(file_path)?;
+        self.apply_consolidation_json(conn, &content, engine_type, None)
+    }
+
     pub fn apply_consolidation_result(
         &self,
         conn: &mut rusqlite::Connection,
         consolidation_data: &str,
         engine_type: &str,
     ) -> Result<(PathBuf, String), Box<dyn std::error::Error>> {
-        let content = if Path::new(consolidation_data).exists() {
-            fs::read_to_string(consolidation_data)?
-        } else {
-            consolidation_data.to_string()
-        };
+        self.apply_consolidation_json(conn, consolidation_data, engine_type, None)
+    }
 
-        let cleaned_json = strip_markdown_fences(&content);
+    pub fn apply_consolidation_json(
+        &self,
+        conn: &mut rusqlite::Connection,
+        consolidation_json: &str,
+        engine_type: &str,
+        expected_pending_ids: Option<&[i64]>,
+    ) -> Result<(PathBuf, String), Box<dyn std::error::Error>> {
+        let cleaned_json = strip_markdown_fences(consolidation_json);
         let payload: ConsolidationResultPayload = serde_json::from_str(cleaned_json)
             .map_err(|e| format!("Failed to parse consolidation JSON payload: {}", e))?;
 
         if payload.updated_experience_markdown.trim().is_empty() {
-            return Err("Consolidation data did not contain valid 'updated_experience_markdown'.".into());
+            return Err(
+                "Consolidation data did not contain valid 'updated_experience_markdown'.".into(),
+            );
         }
 
         // Clean markdown to guarantee zero token waste
         let cleaned_md = renderer::clean_markdown_experience(&payload.updated_experience_markdown);
 
-        // Write EXPERIENCE.md
         let master_path = self.master_experience_file();
         if self.home_dir.is_none() {
             config::ensure_directories()?;
         } else if let Some(parent) = master_path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        fs::write(&master_path, &cleaned_md)?;
 
-        // Execute SQLite transaction
+        // Execute SQLite transaction FIRST so a DB failure never leaves disk and SQLite out of sync
         let tx = conn.transaction()?;
 
         // 1. Supersede explicitly identified active facts
@@ -248,18 +266,27 @@ impl InterdayConsolidator {
             }
         }
 
-        // 3. Mark pending facts consolidated
+        // 3. Mark pending facts consolidated (never sweep in concurrent logs)
         let mut processed_ids = payload.processed_pending_ids.clone();
         if processed_ids.is_empty() {
-            let mut stmt = tx.prepare("SELECT id FROM memory_facts WHERE is_consolidated = 0")?;
-            let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
-            for r in rows {
-                processed_ids.push(r?);
+            if let Some(expected) = expected_pending_ids {
+                processed_ids = expected.to_vec();
+            } else {
+                let mut stmt =
+                    tx.prepare("SELECT id FROM memory_facts WHERE is_consolidated = 0")?;
+                let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+                for r in rows {
+                    processed_ids.push(r?);
+                }
             }
         }
 
         if !processed_ids.is_empty() {
-            let placeholders = processed_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            let placeholders = processed_ids
+                .iter()
+                .map(|_| "?")
+                .collect::<Vec<_>>()
+                .join(",");
             let sql = format!(
                 "UPDATE memory_facts SET is_consolidated = 1, updated_at = CURRENT_TIMESTAMP WHERE id IN ({})",
                 placeholders
@@ -284,6 +311,21 @@ impl InterdayConsolidator {
 
         tx.commit()?;
 
+        // Atomically write EXPERIENCE.md after transaction commit (temp file + rename)
+        let tmp_name = format!(".EXPERIENCE.md.tmp.{}", std::process::id());
+        let tmp_path = master_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(tmp_name);
+        if let Err(e) = fs::write(&tmp_path, &cleaned_md) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(Box::new(e));
+        }
+        if let Err(e) = fs::rename(&tmp_path, &master_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(Box::new(e));
+        }
+
         Ok((master_path, payload.summary_of_changes))
     }
 
@@ -297,7 +339,7 @@ impl InterdayConsolidator {
         let client = self
             .llm_client
             .as_ref()
-            .ok_or("Consolidation requires an LLM client. Pass --llm '<cmd>' or configure default via 'experienced-llms setup --llm \"<cmd>\"'.")?;
+            .ok_or("Consolidation requires an LLM client. Pass --llm '<cmd>' or configure default via 'experienced-llms config --llm \"<cmd>\"'.")?;
 
         if self.home_dir.is_none() {
             config::ensure_directories()?;
@@ -310,11 +352,8 @@ impl InterdayConsolidator {
             let _ = renderer::rebuild_master_experience(db_path, max_words);
         }
 
-        let (sys_prompt_opt, user_prompt_opt, _meta) = self.build_consolidation_prompt(
-            &conn,
-            target_date,
-            max_words,
-        )?;
+        let (sys_prompt_opt, user_prompt_opt, meta) =
+            self.build_consolidation_prompt(&conn, target_date, max_words)?;
 
         let sys_prompt = match sys_prompt_opt {
             Some(s) => s,
@@ -336,10 +375,18 @@ impl InterdayConsolidator {
 
         let raw_response = client.generate(&sys_prompt, &user_prompt, true)?;
         if raw_response.trim().is_empty() {
-            return Err("LLM returned empty consolidation response. Aborting without mutating state.".into());
+            return Err(
+                "LLM returned empty consolidation response. Aborting without mutating state."
+                    .into(),
+            );
         }
 
         let engine_type = engine_type_override.unwrap_or("llm");
-        self.apply_consolidation_result(&mut conn, &raw_response, engine_type)
+        self.apply_consolidation_json(
+            &mut conn,
+            &raw_response,
+            engine_type,
+            Some(&meta.pending_fact_ids),
+        )
     }
 }

@@ -65,7 +65,7 @@ Consolidation runs automatically on the first `log` of each day (protected by a 
 experienced-llms consolidate --llm "agy query"
 
 # Or configure default command once:
-experienced-llms setup --llm "agy query"
+experienced-llms config --llm "agy query"
 experienced-llms consolidate
 ```
 The consolidation process:

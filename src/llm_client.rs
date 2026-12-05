@@ -1,8 +1,11 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::config;
+
+pub const DEFAULT_EXTERNAL_LLM_TIMEOUT_SECS: u64 = 120;
 
 pub trait LLMClient: Send + Sync {
     fn generate(
@@ -15,6 +18,7 @@ pub trait LLMClient: Send + Sync {
 
 pub struct ExternalCommandLLMClient {
     pub command_str: String,
+    pub timeout_secs: u64,
 }
 
 impl ExternalCommandLLMClient {
@@ -23,7 +27,15 @@ impl ExternalCommandLLMClient {
         if cmd.is_empty() {
             return Err("External LLM command string cannot be empty.".into());
         }
-        Ok(Self { command_str: cmd })
+        let timeout_secs = std::env::var("EXPERIENCED_LLMS_LLM_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(DEFAULT_EXTERNAL_LLM_TIMEOUT_SECS);
+        Ok(Self {
+            command_str: cmd,
+            timeout_secs,
+        })
     }
 }
 
@@ -57,7 +69,12 @@ impl LLMClient for ExternalCommandLLMClient {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Failed to execute external LLM command '{}': {}", self.command_str, e))?;
+            .map_err(|e| {
+                format!(
+                    "Failed to execute external LLM command '{}': {}",
+                    self.command_str, e
+                )
+            })?;
 
         #[cfg(not(windows))]
         let mut child = Command::new("sh")
@@ -66,30 +83,75 @@ impl LLMClient for ExternalCommandLLMClient {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Failed to execute external LLM command '{}': {}", self.command_str, e))?;
+            .map_err(|e| {
+                format!(
+                    "Failed to execute external LLM command '{}': {}",
+                    self.command_str, e
+                )
+            })?;
 
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(full_input.as_bytes())?;
         }
 
-        let output = child.wait_with_output()?;
+        let stdout_handle = child.stdout.take().map(|mut out| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = out.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let stderr_handle = child.stderr.take().map(|mut err| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = err.read_to_end(&mut buf);
+                buf
+            })
+        });
 
-        if !output.status.success() {
-            let stderr_str = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let timeout = Duration::from_secs(self.timeout_secs);
+        let start = Instant::now();
+        let status = loop {
+            match child.try_wait()? {
+                Some(s) => break s,
+                None => {
+                    if start.elapsed() >= timeout {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(format!(
+                            "External LLM command '{}' timed out after {}s.",
+                            self.command_str, self.timeout_secs
+                        )
+                        .into());
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        };
+
+        let stdout_bytes = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let stderr_bytes = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+
+        if !status.success() {
+            let stderr_str = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
             let err_msg = if stderr_str.is_empty() {
-                format!("Process exited with code {:?}", output.status.code())
+                format!("Process exited with code {:?}", status.code())
             } else {
                 stderr_str
             };
             return Err(format!(
                 "External LLM command failed (code {:?}): {}",
-                output.status.code(),
+                status.code(),
                 err_msg
             )
             .into());
         }
 
-        let stdout_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stdout_str = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
         if stdout_str.is_empty() {
             return Err(format!(
                 "External LLM command '{}' returned empty output.",
@@ -136,7 +198,10 @@ impl LLMClient for GeminiClient {
             self.model, self.api_key
         );
 
-        let combined_text = format!("System Instructions:\n{}\n\nTask:\n{}", system_prompt, user_prompt);
+        let combined_text = format!(
+            "System Instructions:\n{}\n\nTask:\n{}",
+            system_prompt, user_prompt
+        );
         let mut payload = serde_json::json!({
             "contents": [
                 {
@@ -163,7 +228,11 @@ impl LLMClient for GeminiClient {
         let mut output = String::new();
         if let Some(candidates) = resp.get("candidates").and_then(|c| c.as_array()) {
             if let Some(first_cand) = candidates.first() {
-                if let Some(parts) = first_cand.get("content").and_then(|c| c.get("parts")).and_then(|p| p.as_array()) {
+                if let Some(parts) = first_cand
+                    .get("content")
+                    .and_then(|c| c.get("parts"))
+                    .and_then(|p| p.as_array())
+                {
                     for part in parts {
                         if let Some(txt) = part.get("text").and_then(|t| t.as_str()) {
                             output.push_str(txt);
@@ -398,7 +467,11 @@ impl LLMClient for MockLLMClient {
         json_mode: bool,
     ) -> Result<String, Box<dyn std::error::Error>> {
         if let Ok(mut lock) = self.calls.lock() {
-            lock.push((system_prompt.to_string(), user_prompt.to_string(), json_mode));
+            lock.push((
+                system_prompt.to_string(),
+                user_prompt.to_string(),
+                json_mode,
+            ));
         }
         Ok(self.response_text.clone())
     }

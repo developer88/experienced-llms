@@ -1,11 +1,12 @@
+pub mod autoconsolidate;
 pub mod cli;
 pub mod config;
-pub mod db;
 pub mod consolidator;
+pub mod db;
+pub mod doctor;
 pub mod integrations;
 pub mod intraday;
 pub mod llm_client;
 pub mod models;
 pub mod renderer;
-pub mod autoconsolidate;
 pub mod updater;

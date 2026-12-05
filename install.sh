@@ -49,7 +49,7 @@ test_unicode() {
   case "${TERM_PROGRAM:-}" in
     vscode|WezTerm|Apple_Terminal|iTerm.app) return 0 ;;
   esac
-  return 0
+  return 1
 }
 
 get_visible_len() {
@@ -499,7 +499,7 @@ if [ "${INSTALLED_LOCAL}" = false ]; then
 
   if download_file_animated "${DOWNLOAD_URL}" "${TMP_BIN}" "Downloading ${ASSET_NAME}"; then
     DOWNLOAD_SUCCESS=true
-  elif [ "${OS}" = "Linux" ] && [ "${LIBC_FLAVOR:-}" = "musl" ]; then
+  elif [ "${OS}" = "Linux" ] && [ "${LIBC_FLAVOR:-}" = "musl" ] && [ "${ARCH}" = "x86_64" ]; then
     FALLBACK_ASSET="experienced-llms-linux-x86_64-gnu"
     FALLBACK_URL="https://github.com/${REPO}/releases/${VERSION_TAG}/download/${FALLBACK_ASSET}"
     write_step_warning "Trying GNU libc fallback: ${FALLBACK_ASSET}"
@@ -513,6 +513,27 @@ if [ "${INSTALLED_LOCAL}" = false ]; then
     if ! download_file "${SUMS_URL}" "${TMP_SUMS}"; then
       rm -f "${TMP_BIN}" "${TMP_SUMS}"
       write_step_error "Failed to download SHA256SUMS.txt from ${SUMS_URL}"
+      exit 1
+    fi
+    TMP_SIG="${TMP_SUMS}.minisig"
+    SIG_URL="${SUMS_URL}.minisig"
+    if download_file "${SIG_URL}" "${TMP_SIG}" 2>/dev/null; then
+      if command -v minisign >/dev/null 2>&1 && [ -n "${EXPERIENCED_LLMS_MINISIGN_PUBKEY:-}" ]; then
+        if ! minisign -Vm "${TMP_SUMS}" -x "${TMP_SIG}" -P "${EXPERIENCED_LLMS_MINISIGN_PUBKEY}" >/dev/null 2>&1; then
+          rm -f "${TMP_BIN}" "${TMP_SUMS}" "${TMP_SIG}"
+          write_step_error "Minisign signature verification failed for SHA256SUMS.txt"
+          exit 1
+        fi
+        write_step_success "Verified minisign signature" "SHA256SUMS.txt"
+      elif [ "${EXPERIENCED_LLMS_REQUIRE_SIG:-0}" = "1" ]; then
+        rm -f "${TMP_BIN}" "${TMP_SUMS}" "${TMP_SIG}"
+        write_step_error "EXPERIENCED_LLMS_REQUIRE_SIG=1 requires 'minisign' and EXPERIENCED_LLMS_MINISIGN_PUBKEY"
+        exit 1
+      fi
+      rm -f "${TMP_SIG}"
+    elif [ "${EXPERIENCED_LLMS_REQUIRE_SIG:-0}" = "1" ]; then
+      rm -f "${TMP_BIN}" "${TMP_SUMS}"
+      write_step_error "EXPERIENCED_LLMS_REQUIRE_SIG=1 set, but SHA256SUMS.txt.minisig was not found"
       exit 1
     fi
     if ! verify_sha256_checksum "${TMP_BIN}" "${DOWNLOADED_ASSET}" "${TMP_SUMS}"; then
@@ -530,9 +551,24 @@ if [ "${INSTALLED_LOCAL}" = false ]; then
     echo ""
     echo "[!] Prebuilt binary not available for ${OS} (${ARCH})."
     if command -v cargo >/dev/null 2>&1; then
-      write_step_success "Cargo detected! Building and installing directly from source via Cargo..."
-      cargo install --git "https://github.com/${REPO}" --bin experienced-llms --root "${HOME}/.local"
-      DOWNLOAD_SUCCESS=true
+      PINNED_TAG=""
+      if [ "${VERSION_TAG}" != "latest" ]; then
+        PINNED_TAG="${VERSION_TAG}"
+      elif command -v curl >/dev/null 2>&1; then
+        PINNED_TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1 || true)"
+      fi
+      if [ -n "${PINNED_TAG}" ]; then
+        write_step_success "Cargo detected! Building from pinned release tag ${PINNED_TAG}..."
+        cargo install --git "https://github.com/${REPO}" --tag "${PINNED_TAG}" --bin experienced-llms --root "${HOME}/.local"
+        DOWNLOAD_SUCCESS=true
+      elif [ "${EXPERIENCED_LLMS_ALLOW_UNPINNED:-0}" = "1" ]; then
+        write_step_warning "EXPERIENCED_LLMS_ALLOW_UNPINNED=1 set; building from unpinned main branch..."
+        cargo install --git "https://github.com/${REPO}" --bin experienced-llms --root "${HOME}/.local"
+        DOWNLOAD_SUCCESS=true
+      else
+        write_step_error "Could not resolve a release tag for pinned Cargo build. Set EXPERIENCED_LLMS_ALLOW_UNPINNED=1 to build from main."
+        exit 1
+      fi
     else
       echo "[-] Error: No prebuilt binary found and Cargo is not installed on this system."
       echo ""

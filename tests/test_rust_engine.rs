@@ -12,14 +12,29 @@ use tempfile::tempdir;
 #[test]
 fn test_models_serialization_and_display() {
     // 1. FactCategory display and parsing
-    assert_eq!(FactCategory::DefensiveHeuristic.as_str(), "defensive_heuristic");
+    assert_eq!(
+        FactCategory::DefensiveHeuristic.as_str(),
+        "defensive_heuristic"
+    );
     assert_eq!(FactCategory::UserPreference.as_str(), "user_preference");
-    assert_eq!(FactCategory::TechnicalDecision.as_str(), "technical_decision");
-    assert_eq!(FactCategory::MistakeCorrection.as_str(), "mistake_correction");
+    assert_eq!(
+        FactCategory::TechnicalDecision.as_str(),
+        "technical_decision"
+    );
+    assert_eq!(
+        FactCategory::MistakeCorrection.as_str(),
+        "mistake_correction"
+    );
     assert_eq!(FactCategory::ProjectGotcha.as_str(), "project_gotcha");
 
-    assert_eq!(FactCategory::from_str("defensive_heuristic").unwrap(), FactCategory::DefensiveHeuristic);
-    assert_eq!(FactCategory::from_str("user_preference").unwrap(), FactCategory::UserPreference);
+    assert_eq!(
+        FactCategory::from_str("defensive_heuristic").unwrap(),
+        FactCategory::DefensiveHeuristic
+    );
+    assert_eq!(
+        FactCategory::from_str("user_preference").unwrap(),
+        FactCategory::UserPreference
+    );
     assert!(FactCategory::from_str("invalid_category").is_err());
 
     // 2. FactStatus display and parsing
@@ -29,11 +44,17 @@ fn test_models_serialization_and_display() {
     assert_eq!(FactStatus::Archived.as_str(), "archived");
 
     assert_eq!(FactStatus::from_str("active").unwrap(), FactStatus::Active);
-    assert_eq!(FactStatus::from_str("superseded").unwrap(), FactStatus::Superseded);
+    assert_eq!(
+        FactStatus::from_str("superseded").unwrap(),
+        FactStatus::Superseded
+    );
     assert!(FactStatus::from_str("unknown_status").is_err());
 
     // 3. MemoryFact serialization/deserialization
-    let mut fact = MemoryFact::new(FactCategory::DefensiveHeuristic, "Always verify clean git status.");
+    let mut fact = MemoryFact::new(
+        FactCategory::DefensiveHeuristic,
+        "Always verify clean git status.",
+    );
     fact.context_reason = Some("Prevent uncommitted changes".to_string());
     fact.scope = "git".to_string();
 
@@ -44,8 +65,14 @@ fn test_models_serialization_and_display() {
 
     let deserialized: MemoryFact = serde_json::from_str(&json).expect("Deserialization failed");
     assert_eq!(deserialized.category, FactCategory::DefensiveHeuristic);
-    assert_eq!(deserialized.rule_statement, "Always verify clean git status.");
-    assert_eq!(deserialized.context_reason.as_deref(), Some("Prevent uncommitted changes"));
+    assert_eq!(
+        deserialized.rule_statement,
+        "Always verify clean git status."
+    );
+    assert_eq!(
+        deserialized.context_reason.as_deref(),
+        Some("Prevent uncommitted changes")
+    );
 }
 
 #[test]
@@ -70,7 +97,8 @@ fn test_db_initialization_and_migrations() {
     let dir = tempdir().expect("Failed to create tempdir");
     let db_path = dir.path().join("test_memory.db");
 
-    experienced_llms::config::ensure_directories_in(dir.path()).expect("Failed to ensure directories");
+    experienced_llms::config::ensure_directories_in(dir.path())
+        .expect("Failed to ensure directories");
     experienced_llms::config::ensure_template_in(dir.path()).expect("Failed to ensure template");
     let conn = db::init_db(Some(&db_path)).expect("Failed to init db");
 
@@ -130,7 +158,8 @@ fn test_db_fact_crud_lifecycle() {
     let dir = tempdir().expect("Failed to create tempdir");
     let db_path = dir.path().join("test_crud.db");
 
-    experienced_llms::config::ensure_directories_in(dir.path()).expect("Failed to ensure directories");
+    experienced_llms::config::ensure_directories_in(dir.path())
+        .expect("Failed to ensure directories");
     experienced_llms::config::ensure_template_in(dir.path()).expect("Failed to ensure template");
     let conn = db::init_db(Some(&db_path)).expect("Failed to init db");
 
@@ -146,13 +175,19 @@ fn test_db_fact_crud_lifecycle() {
     assert_eq!(f1_id, 1);
 
     // 3. Insert active retained fact
-    let mut f2 = MemoryFact::new(FactCategory::DefensiveHeuristic, "Always run tests before release.");
+    let mut f2 = MemoryFact::new(
+        FactCategory::DefensiveHeuristic,
+        "Always run tests before release.",
+    );
     f2.is_consolidated = 1;
     let f2_id = db::insert_fact(&conn, &f2).expect("Failed to insert fact 2");
     assert_eq!(f2_id, 2);
 
     // 4. Insert pending contradicting fact (is_consolidated = 0)
-    let mut f3 = MemoryFact::new(FactCategory::UserPreference, "ALWAYS execute npm inside WSL.");
+    let mut f3 = MemoryFact::new(
+        FactCategory::UserPreference,
+        "ALWAYS execute npm inside WSL.",
+    );
     f3.is_consolidated = 0;
     let f3_id = db::insert_fact(&conn, &f3).expect("Failed to insert fact 3");
     assert_eq!(f3_id, 3);
@@ -171,7 +206,8 @@ fn test_db_fact_crud_lifecycle() {
     db::supersede_fact(&conn, f1_id, f3_id).expect("Failed to supersede fact");
 
     // Fact #1 should no longer be active
-    let active_after_supersede = db::get_active_facts(&conn, None).expect("Failed to get active facts");
+    let active_after_supersede =
+        db::get_active_facts(&conn, None).expect("Failed to get active facts");
     assert_eq!(active_after_supersede.len(), 2);
     assert!(!active_after_supersede.iter().any(|f| f.id == Some(f1_id)));
 
@@ -187,7 +223,8 @@ fn test_db_fact_crud_lifecycle() {
     assert_eq!(superseded_by, Some(f3_id));
 
     // 8. Mark fact #3 as consolidated
-    let affected = db::mark_facts_consolidated(&conn, &[f3_id]).expect("Failed to mark consolidated");
+    let affected =
+        db::mark_facts_consolidated(&conn, &[f3_id]).expect("Failed to mark consolidated");
     assert_eq!(affected, 1);
 
     let pending_after = db::get_pending_facts(&conn, None).expect("Failed to query pending");
@@ -265,15 +302,15 @@ print("PYTHON_POPULATED_OK")
         db_path.display()
     );
 
-    let py_res = Command::new("python3")
-        .arg("-c")
-        .arg(&py_script)
-        .output();
+    let py_res = Command::new("python3").arg("-c").arg(&py_script).output();
 
     if let Ok(out) = py_res {
         let stdout = String::from_utf8_lossy(&out.stdout);
         if !stdout.contains("PYTHON_POPULATED_OK") {
-            eprintln!("python3 test setup skipped or failed: {}", String::from_utf8_lossy(&out.stderr));
+            eprintln!(
+                "python3 test setup skipped or failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             return;
         }
     } else {
@@ -286,18 +323,30 @@ print("PYTHON_POPULATED_OK")
     let active_facts = db::get_active_facts(&conn, None).expect("Rust failed to get active facts");
     assert_eq!(active_facts.len(), 2);
 
-    let f1 = active_facts.iter().find(|f| f.category == FactCategory::TechnicalDecision).unwrap();
-    assert_eq!(f1.rule_statement, "Store all operational wisdom in SQLite WAL mode.");
+    let f1 = active_facts
+        .iter()
+        .find(|f| f.category == FactCategory::TechnicalDecision)
+        .unwrap();
+    assert_eq!(
+        f1.rule_statement,
+        "Store all operational wisdom in SQLite WAL mode."
+    );
     assert_eq!(f1.scope, "database");
     assert_eq!(f1.is_consolidated, 1);
 
-    let f2 = active_facts.iter().find(|f| f.category == FactCategory::ProjectGotcha).unwrap();
+    let f2 = active_facts
+        .iter()
+        .find(|f| f.category == FactCategory::ProjectGotcha)
+        .unwrap();
     assert_eq!(f2.rule_statement, "Never run node directly on Windows.");
     assert_eq!(f2.is_consolidated, 0);
 
     // Step C: Rust mutates database (inserts a fact and supersedes Python's f1)
     let f1_id = f1.id.unwrap();
-    let mut rust_fact = MemoryFact::new(FactCategory::TechnicalDecision, "Store operational wisdom in SQLite WAL with busy timeout.");
+    let mut rust_fact = MemoryFact::new(
+        FactCategory::TechnicalDecision,
+        "Store operational wisdom in SQLite WAL with busy timeout.",
+    );
     rust_fact.scope = "database".to_string();
     rust_fact.is_consolidated = 1;
     let rust_f_id = db::insert_fact(&conn, &rust_fact).expect("Rust failed to insert fact");
@@ -333,7 +382,11 @@ print("PYTHON_VERIFIED_OK")
         .expect("Failed to execute python verification");
 
     let stdout = String::from_utf8_lossy(&verify_res.stdout);
-    assert!(stdout.contains("PYTHON_VERIFIED_OK"), "Python failed to read Rust mutations: {}", String::from_utf8_lossy(&verify_res.stderr));
+    assert!(
+        stdout.contains("PYTHON_VERIFIED_OK"),
+        "Python failed to read Rust mutations: {}",
+        String::from_utf8_lossy(&verify_res.stderr)
+    );
 }
 
 #[test]
@@ -341,7 +394,8 @@ fn test_intraday_logging() {
     let dir = tempdir().expect("Failed to create tempdir");
     let db_path = dir.path().join("intraday_test.db");
 
-    experienced_llms::config::ensure_directories_in(dir.path()).expect("Failed to ensure directories");
+    experienced_llms::config::ensure_directories_in(dir.path())
+        .expect("Failed to ensure directories");
     experienced_llms::config::ensure_template_in(dir.path()).expect("Failed to ensure template");
     let conn = db::init_db(Some(&db_path)).expect("Failed to init db");
 
@@ -352,7 +406,8 @@ fn test_intraday_logging() {
         Some("Windows path collisions"),
         Some("session-xyz"),
         Some(&db_path),
-    ).expect("Failed to log intraday");
+    )
+    .expect("Failed to log intraday");
 
     assert_eq!(fact.id, Some(1));
     assert_eq!(fact.is_consolidated, 0);
@@ -360,7 +415,10 @@ fn test_intraday_logging() {
 
     let pending = db::get_pending_facts(&conn, None).expect("Failed to get pending");
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].rule_statement, "Never run npm directly on Windows; always run inside WSL.");
+    assert_eq!(
+        pending[0].rule_statement,
+        "Never run npm directly on Windows; always run inside WSL."
+    );
 }
 
 #[test]
@@ -387,12 +445,23 @@ Generated at 2026-10-17
     let f2 = MemoryFact::new(FactCategory::UserPreference, "Rule 1"); // Duplicate
     let f3 = MemoryFact::new(FactCategory::DefensiveHeuristic, "Rule 2");
 
-    let rendered = experienced_llms::renderer::render_active_experience_markdown(&[f1.clone(), f2, f3.clone()], None);
-    assert_eq!(rendered.matches("Rule 1").count(), 1, "Duplicate rule should be deduplicated");
+    let rendered = experienced_llms::renderer::render_active_experience_markdown(
+        &[f1.clone(), f2, f3.clone()],
+        None,
+    );
+    assert_eq!(
+        rendered.matches("Rule 1").count(),
+        1,
+        "Duplicate rule should be deduplicated"
+    );
 
-    let truncated = experienced_llms::renderer::render_active_experience_markdown(&[f1, f3], Some(10));
+    let truncated =
+        experienced_llms::renderer::render_active_experience_markdown(&[f1, f3], Some(10));
     let word_count = truncated.split_whitespace().count();
-    assert!(word_count <= 10, "Rendered markdown should be truncated to max_words");
+    assert!(
+        word_count <= 10,
+        "Rendered markdown should be truncated to max_words"
+    );
 }
 
 #[test]
@@ -423,7 +492,14 @@ fn test_cli_subcommands_sandbox() {
     // 2. Log
     let log_out = Command::new(exe)
         .env("EXPERIENCED_LLMS_HOME", &home_dir)
-        .args(["log", "Always test CLI commands", "--category", "defensive_heuristic", "--scope", "testing"])
+        .args([
+            "log",
+            "Always test CLI commands",
+            "--category",
+            "defensive_heuristic",
+            "--scope",
+            "testing",
+        ])
         .output()
         .expect("Failed to run log");
     assert!(log_out.status.success());
@@ -464,13 +540,17 @@ fn test_prompt_template_resolution_and_hierarchy() {
     let missing_tmpl = experienced_llms::consolidator::prompt_template::get_consolidation_template(
         Some(&home_path),
     );
-    assert!(missing_tmpl.is_err(), "Must fail hard if template is missing from ~/.experienced-llms/");
+    assert!(
+        missing_tmpl.is_err(),
+        "Must fail hard if template is missing from ~/.experienced-llms/"
+    );
 
     // 2. Default template created via ensure_template_in
     experienced_llms::config::ensure_template_in(&home_path).expect("Failed to ensure template");
     let default_tmpl = experienced_llms::consolidator::prompt_template::get_consolidation_template(
         Some(&home_path),
-    ).expect("Template should now exist on disk");
+    )
+    .expect("Template should now exist on disk");
     assert!(default_tmpl.contains("You are the master cognitive consolidation engine"));
     assert!(default_tmpl.contains("## 1. User Directives & Preferences"));
     assert!(default_tmpl.contains("## 2. Defensive Safeguards & Heuristics"));
@@ -480,11 +560,13 @@ fn test_prompt_template_resolution_and_hierarchy() {
 
     // 3. User home directory override: ~/.experienced-llms/template.md
     let template_file = home_path.join("template.md");
-    fs::write(&template_file, "HOME PROMPT TEMPLATE {max_words}").expect("Failed to write home template");
+    fs::write(&template_file, "HOME PROMPT TEMPLATE {max_words}")
+        .expect("Failed to write home template");
 
     let home_tmpl = experienced_llms::consolidator::prompt_template::get_consolidation_template(
         Some(&home_path),
-    ).expect("Should load edited template.md");
+    )
+    .expect("Should load edited template.md");
     assert_eq!(home_tmpl, "HOME PROMPT TEMPLATE {max_words}");
 }
 
@@ -515,7 +597,9 @@ fn test_external_command_llm_client() {
     let err = fail_client.generate("sys", "user", false);
     assert!(err.is_err());
     let err_msg = err.unwrap_err().to_string();
-    assert!(err_msg.contains("Fatal LLM failure") || err_msg.contains("External LLM command failed"));
+    assert!(
+        err_msg.contains("Fatal LLM failure") || err_msg.contains("External LLM command failed")
+    );
 }
 
 #[test]
@@ -543,11 +627,17 @@ fn test_consolidator_engine_full_lifecycle() {
     // Insert pending fact f2
     let f2_id = db::insert_fact(
         &conn,
-        &MemoryFact::new(FactCategory::UserPreference, "New pending rule to integrate"),
+        &MemoryFact::new(
+            FactCategory::UserPreference,
+            "New pending rule to integrate",
+        ),
     )
     .expect("Failed to insert f2");
 
-    let consolidator = experienced_llms::consolidator::InterdayConsolidator::with_home(None, Some(home_path.clone()));
+    let consolidator = experienced_llms::consolidator::InterdayConsolidator::with_home(
+        None,
+        Some(home_path.clone()),
+    );
 
     // 1. Test build_consolidation_prompt
     let (sys_opt, user_opt, meta) = consolidator
@@ -606,7 +696,11 @@ fn test_consolidator_engine_full_lifecycle() {
 
     // Verify audit record in consolidations table
     let audit_count: i64 = conn
-        .query_row("SELECT count(*) FROM consolidations WHERE engine_type = 'test_engine'", [], |r| r.get(0))
+        .query_row(
+            "SELECT count(*) FROM consolidations WHERE engine_type = 'test_engine'",
+            [],
+            |r| r.get(0),
+        )
         .expect("Failed to get audit count");
     assert_eq!(audit_count, 1);
 }
@@ -617,7 +711,8 @@ fn test_consolidate_pathway_a_mock_and_abort_resilience() {
     let home_path = dir.path().to_path_buf();
     let db_path = home_path.join("memory.db");
 
-    experienced_llms::config::ensure_directories_in(dir.path()).expect("Failed to ensure directories");
+    experienced_llms::config::ensure_directories_in(dir.path())
+        .expect("Failed to ensure directories");
     experienced_llms::config::ensure_template_in(dir.path()).expect("Failed to ensure template");
     let conn = db::init_db(Some(&db_path)).expect("Failed to init db");
 
@@ -635,7 +730,10 @@ fn test_consolidate_pathway_a_mock_and_abort_resilience() {
     );
 
     let result = failing_consolidator.consolidate(None, None, None, Some(&db_path));
-    assert!(result.is_err(), "Consolidator must abort if LLM returns empty output");
+    assert!(
+        result.is_err(),
+        "Consolidator must abort if LLM returns empty output"
+    );
 
     // Verify fact was NOT consolidated and no audit was written
     let f1_status: (String, i64) = conn
@@ -698,7 +796,10 @@ fn test_cli_consolidate_execution_and_template_lifecycle() {
         .expect("Failed to run init");
     assert!(init_out.status.success());
     let template_file = home_path.join("template.md");
-    assert!(template_file.exists(), "init must generate default template.md");
+    assert!(
+        template_file.exists(),
+        "init must generate default template.md"
+    );
 
     // Mark today consolidated so daytime logs accumulate as pending without auto-consolidating immediately
     let db_path = home_path.join("memory.db");
@@ -712,14 +813,24 @@ fn test_cli_consolidate_execution_and_template_lifecycle() {
     // 2. Log facts
     let log1 = Command::new(exe)
         .env("EXPERIENCED_LLMS_HOME", &home_path)
-        .args(["log", "First test rule for consolidation", "--category", "user_preference"])
+        .args([
+            "log",
+            "First test rule for consolidation",
+            "--category",
+            "user_preference",
+        ])
         .output()
         .expect("Failed to log 1");
     assert!(log1.status.success());
 
     let log2 = Command::new(exe)
         .env("EXPERIENCED_LLMS_HOME", &home_path)
-        .args(["log", "Second test rule for consolidation", "--category", "defensive_heuristic"])
+        .args([
+            "log",
+            "Second test rule for consolidation",
+            "--category",
+            "defensive_heuristic",
+        ])
         .output()
         .expect("Failed to log 2");
     assert!(log2.status.success());
@@ -734,10 +845,7 @@ fn test_cli_consolidate_execution_and_template_lifecycle() {
     });
 
     let mock_script = home_path.join("mock_llm.sh");
-    let script_content = format!(
-        "#!/bin/sh\ncat << 'EOF'\n{}\nEOF\n",
-        mock_json
-    );
+    let script_content = format!("#!/bin/sh\ncat << 'EOF'\n{}\nEOF\n", mock_json);
     fs::write(&mock_script, script_content).expect("Failed to write mock script");
     #[cfg(unix)]
     {
@@ -753,7 +861,10 @@ fn test_cli_consolidate_execution_and_template_lifecycle() {
         .args(["consolidate", "--llm", &mock_cmd])
         .output()
         .expect("Failed to run consolidate");
-    assert!(!fail_out.status.success(), "Consolidate must fail if template.md is missing");
+    assert!(
+        !fail_out.status.success(),
+        "Consolidate must fail if template.md is missing"
+    );
     let fail_err = String::from_utf8_lossy(&fail_out.stderr);
     assert!(fail_err.contains("Consolidation template missing"));
 
@@ -763,9 +874,15 @@ fn test_cli_consolidate_execution_and_template_lifecycle() {
         .args(["consolidate", "--template", "custom.md", "--llm", &mock_cmd])
         .output()
         .expect("Failed to test --template rejection");
-    assert!(!tmpl_reject_out.status.success(), "--template must be rejected as unknown argument");
+    assert!(
+        !tmpl_reject_out.status.success(),
+        "--template must be rejected as unknown argument"
+    );
     let tmpl_err = String::from_utf8_lossy(&tmpl_reject_out.stderr);
-    assert!(tmpl_err.contains("unexpected argument '--template'") || tmpl_err.contains("unexpected argument"));
+    assert!(
+        tmpl_err.contains("unexpected argument '--template'")
+            || tmpl_err.contains("unexpected argument")
+    );
 
     // 5. Calling init again restores template.md without destroying existing database facts
     let init2_out = Command::new(exe)
@@ -774,7 +891,10 @@ fn test_cli_consolidate_execution_and_template_lifecycle() {
         .output()
         .expect("Failed to re-run init");
     assert!(init2_out.status.success());
-    assert!(template_file.exists(), "init must restore missing template.md");
+    assert!(
+        template_file.exists(),
+        "init must restore missing template.md"
+    );
 
     // 6. Test direct inspection of EXPERIENCE.md
     let exp_content = fs::read_to_string(home_path.join("EXPERIENCE.md")).unwrap();
@@ -787,28 +907,40 @@ fn test_cli_consolidate_execution_and_template_lifecycle() {
         .args(["consolidate", "--provider", "gemini"])
         .output()
         .expect("Failed to run consolidate with provider");
-    assert!(!provider_out.status.success(), "--provider should be rejected as unknown argument");
+    assert!(
+        !provider_out.status.success(),
+        "--provider should be rejected as unknown argument"
+    );
 
     let show_out = Command::new(exe)
         .env("EXPERIENCED_LLMS_HOME", &home_path)
         .arg("show")
         .output()
         .unwrap();
-    assert!(!show_out.status.success(), "'show' command must be rejected as unknown subcommand");
+    assert!(
+        !show_out.status.success(),
+        "'show' command must be rejected as unknown subcommand"
+    );
 
     let setup_out = Command::new(exe)
         .env("EXPERIENCED_LLMS_HOME", &home_path)
         .args(["setup", "--llm", &mock_cmd])
         .output()
         .unwrap();
-    assert!(!setup_out.status.success(), "'setup' command must be rejected as unknown subcommand");
+    assert!(
+        !setup_out.status.success(),
+        "'setup' command must be rejected as unknown subcommand"
+    );
 
     let prompt_out = Command::new(exe)
         .env("EXPERIENCED_LLMS_HOME", &home_path)
         .args(["prompt", "--target", "worker"])
         .output()
         .unwrap();
-    assert!(!prompt_out.status.success(), "'prompt' command must be rejected as unknown subcommand");
+    assert!(
+        !prompt_out.status.success(),
+        "'prompt' command must be rejected as unknown subcommand"
+    );
 
     // 8. Configure default external_llm_cmd directly in config.json
     let cfg_path = home_path.join("config.json");
@@ -826,7 +958,10 @@ fn test_cli_consolidate_execution_and_template_lifecycle() {
         .arg("consolidate")
         .output()
         .expect("Failed to run consolidate with configured external LLM");
-    assert!(consolidate_cfg_out.status.success(), "consolidate using configured LLM must succeed");
+    assert!(
+        consolidate_cfg_out.status.success(),
+        "consolidate using configured LLM must succeed"
+    );
 
     // 10. Self-healing: if EXPERIENCE.md is deleted, consolidate regenerates it
     let master_file = home_path.join("EXPERIENCE.md");
@@ -838,23 +973,33 @@ fn test_cli_consolidate_execution_and_template_lifecycle() {
         .output()
         .expect("Failed to run consolidate for self-healing");
     assert!(heal_out.status.success());
-    assert!(master_file.exists(), "consolidate must self-heal by recreating EXPERIENCE.md");
+    assert!(
+        master_file.exists(),
+        "consolidate must self-heal by recreating EXPERIENCE.md"
+    );
 }
 
 #[test]
 fn test_autoconsolidate_logic_and_lock_lifecycle() {
-    use experienced_llms::autoconsolidate::{
-        self, ConsolidationLock, parse_consolidation_date, should_autoconsolidate, get_last_consolidation_date
-    };
     use chrono::{Duration, Local, NaiveDate};
+    use experienced_llms::autoconsolidate::{
+        self, get_last_consolidation_date, parse_consolidation_date, should_autoconsolidate,
+        ConsolidationLock,
+    };
 
     // 1. Test date parsing across various formats
     let parsed_rfc = parse_consolidation_date("2026-10-26T12:00:00+00:00");
     assert!(parsed_rfc.is_some());
     let parsed_sqlite = parse_consolidation_date("2026-10-26 12:00:00");
-    assert_eq!(parsed_sqlite, Some(NaiveDate::from_ymd_opt(2026, 10, 26).unwrap()));
+    assert_eq!(
+        parsed_sqlite,
+        Some(NaiveDate::from_ymd_opt(2026, 10, 26).unwrap())
+    );
     let parsed_date = parse_consolidation_date("2026-10-26");
-    assert_eq!(parsed_date, Some(NaiveDate::from_ymd_opt(2026, 10, 26).unwrap()));
+    assert_eq!(
+        parsed_date,
+        Some(NaiveDate::from_ymd_opt(2026, 10, 26).unwrap())
+    );
     assert_eq!(parse_consolidation_date(""), None);
 
     // 2. Test database consolidation checking
@@ -900,7 +1045,10 @@ fn test_autoconsolidate_logic_and_lock_lifecycle() {
 
     // Concurrent acquire must return None while lock is active
     let lock2 = ConsolidationLock::try_acquire(&home_dir).expect("Failed to check lock");
-    assert!(lock2.is_none(), "Lock 2 must be rejected while lock 1 is active");
+    assert!(
+        lock2.is_none(),
+        "Lock 2 must be rejected while lock 1 is active"
+    );
 
     // Lock status query
     let status = autoconsolidate::get_lock_status(&home_dir);
@@ -921,15 +1069,22 @@ fn test_autoconsolidate_logic_and_lock_lifecycle() {
     fs::write(
         home_dir.join("consolidation.lock"),
         serde_json::to_string_pretty(&expired_meta).unwrap(),
-    ).unwrap();
+    )
+    .unwrap();
 
     // Expired lock should be automatically overridden and successfully acquired
     let lock3 = ConsolidationLock::try_acquire(&home_dir).expect("Failed to acquire expired lock");
-    assert!(lock3.is_some(), "Expired lock must be overridden and acquired");
+    assert!(
+        lock3.is_some(),
+        "Expired lock must be overridden and acquired"
+    );
 
     // Release lock cleans up the lock file
     lock3.unwrap().release();
-    assert!(!home_dir.join("consolidation.lock").exists(), "Release must remove lock file");
+    assert!(
+        !home_dir.join("consolidation.lock").exists(),
+        "Release must remove lock file"
+    );
 }
 
 #[test]
@@ -957,7 +1112,8 @@ fn test_autoconsolidate_execution_on_log() {
     fs::write(
         &mock_script,
         format!("#!/bin/sh\ncat << 'EOF'\n{}\nEOF\n", mock_json),
-    ).expect("Failed to write mock script");
+    )
+    .expect("Failed to write mock script");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -979,12 +1135,21 @@ fn test_autoconsolidate_execution_on_log() {
     // 3. First log: last consolidation is None -> Auto-consolidation runs!
     let log1_out = Command::new(exe)
         .env("EXPERIENCED_LLMS_HOME", &home)
-        .args(["log", "First test rule for autoconsolidation", "--category", "user_preference"])
+        .args([
+            "log",
+            "First test rule for autoconsolidation",
+            "--category",
+            "user_preference",
+        ])
         .output()
         .expect("Failed to log 1");
     assert!(log1_out.status.success());
     let log1_str = String::from_utf8_lossy(&log1_out.stdout);
-    assert!(log1_str.contains("Auto-consolidation complete"), "Must run auto-consolidation on first log: {}", log1_str);
+    assert!(
+        log1_str.contains("Auto-consolidation complete"),
+        "Must run auto-consolidation on first log: {}",
+        log1_str
+    );
 
     // Verify EXPERIENCE.md was created by auto-consolidation
     let exp_path = home.join("EXPERIENCE.md");
@@ -995,30 +1160,49 @@ fn test_autoconsolidate_execution_on_log() {
     // 4. Second log on SAME day: consolidation already happened today -> Auto-consolidation skipped!
     let log2_out = Command::new(exe)
         .env("EXPERIENCED_LLMS_HOME", &home)
-        .args(["log", "Second test rule for autoconsolidation", "--category", "defensive_heuristic"])
+        .args([
+            "log",
+            "Second test rule for autoconsolidation",
+            "--category",
+            "defensive_heuristic",
+        ])
         .output()
         .expect("Failed to log 2");
     assert!(log2_out.status.success());
     let log2_str = String::from_utf8_lossy(&log2_out.stdout);
-    assert!(!log2_str.contains("Auto-consolidation complete"), "Must NOT run auto-consolidation twice on same day");
+    assert!(
+        !log2_str.contains("Auto-consolidation complete"),
+        "Must NOT run auto-consolidation twice on same day"
+    );
 
     // 5. Simulate yesterday's date in SQLite consolidations table -> Next log triggers auto-consolidation!
     let db_path = home.join("memory.db");
     let conn = db::get_connection(Some(&db_path)).unwrap();
-    let yesterday = (chrono::Local::now() - chrono::Duration::days(1)).format("%Y-%m-%d 10:00:00").to_string();
+    let yesterday = (chrono::Local::now() - chrono::Duration::days(1))
+        .format("%Y-%m-%d 10:00:00")
+        .to_string();
     conn.execute(
         "UPDATE consolidations SET consolidated_at = ?",
         rusqlite::params![yesterday],
-    ).unwrap();
+    )
+    .unwrap();
 
     let log3_out = Command::new(exe)
         .env("EXPERIENCED_LLMS_HOME", &home)
-        .args(["log", "Third test rule next day", "--category", "project_gotcha"])
+        .args([
+            "log",
+            "Third test rule next day",
+            "--category",
+            "project_gotcha",
+        ])
         .output()
         .expect("Failed to log 3");
     assert!(log3_out.status.success());
     let log3_str = String::from_utf8_lossy(&log3_out.stdout);
-    assert!(log3_str.contains("Auto-consolidation complete"), "Must trigger auto-consolidation when last run was on previous day");
+    assert!(
+        log3_str.contains("Auto-consolidation complete"),
+        "Must trigger auto-consolidation when last run was on previous day"
+    );
 }
 
 #[test]
@@ -1038,10 +1222,18 @@ fn test_log_fails_hard_when_no_llm_cmd_configured() {
     // 2. Call log: since it's the first log and no LLM is configured, it must fail hard
     let log_out = Command::new(exe)
         .env("EXPERIENCED_LLMS_HOME", &home)
-        .args(["log", "Failing rule due to missing LLM", "--category", "user_preference"])
+        .args([
+            "log",
+            "Failing rule due to missing LLM",
+            "--category",
+            "user_preference",
+        ])
         .output()
         .expect("Failed to run log");
-    assert!(!log_out.status.success(), "log must fail hard when auto-consolidation has no LLM CLI");
+    assert!(
+        !log_out.status.success(),
+        "log must fail hard when auto-consolidation has no LLM CLI"
+    );
     let err_str = String::from_utf8_lossy(&log_out.stderr);
     assert!(err_str.contains("Auto-consolidation requires an LLM CLI"));
     assert!(err_str.contains("experienced-llms config --llm"));
@@ -1057,7 +1249,8 @@ fn test_log_fails_hard_when_no_llm_cmd_configured() {
     fs::write(
         &mock_script,
         format!("#!/bin/sh\ncat << 'EOF'\n{}\nEOF\n", mock_json),
-    ).expect("Failed to write mock script");
+    )
+    .expect("Failed to write mock script");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1172,19 +1365,32 @@ fn test_agent_integrations_files() {
     let bak2 = experienced_llms::integrations::ensure_skill_with_prompt(Some(&ag_dir), false)
         .expect("Failed to ensure skill");
     assert!(bak2.is_none(), "Backup must not be created when skipping");
-    assert_eq!(fs::read_to_string(&skill_path).unwrap(), "Second custom modification");
+    assert_eq!(
+        fs::read_to_string(&skill_path).unwrap(),
+        "Second custom modification"
+    );
 
     // 4. Custom skill directory installation
     let custom_skill_dir = ws.join("custom_agent_skills");
-    let res_custom = experienced_llms::integrations::ensure_skill_with_prompt(Some(&custom_skill_dir), true);
+    let res_custom =
+        experienced_llms::integrations::ensure_skill_with_prompt(Some(&custom_skill_dir), true);
     assert!(res_custom.is_ok());
     assert!(custom_skill_dir.join("SKILL.md").exists());
 
     // 5. Zero workspace pollution: ensure no CLAUDE.md or AGENTS.md created
     experienced_llms::integrations::auto_detect_and_install_all(Some(&ws));
-    assert!(!ws.join("CLAUDE.md").exists(), "CLAUDE.md must NOT be created");
-    assert!(!ws.join("AGENTS.md").exists(), "AGENTS.md must NOT be created");
-    assert!(!ws.join(".cursorrules").exists(), ".cursorrules must NOT be created");
+    assert!(
+        !ws.join("CLAUDE.md").exists(),
+        "CLAUDE.md must NOT be created"
+    );
+    assert!(
+        !ws.join("AGENTS.md").exists(),
+        "AGENTS.md must NOT be created"
+    );
+    assert!(
+        !ws.join(".cursorrules").exists(),
+        ".cursorrules must NOT be created"
+    );
 }
 
 #[test]
@@ -1204,7 +1410,10 @@ fn test_template_prompt_and_backup() {
     assert!(bak.is_some());
     let bak_path = bak.unwrap();
     assert!(bak_path.exists());
-    assert_eq!(fs::read_to_string(bak_path).unwrap(), "Custom consolidation template with {max_words}");
+    assert_eq!(
+        fs::read_to_string(bak_path).unwrap(),
+        "Custom consolidation template with {max_words}"
+    );
 }
 
 #[test]
@@ -1215,18 +1424,36 @@ fn test_cli_integrate_and_status_commands() {
 
     // 1. Integrate targets (zero workspace pollution)
     let out_claude = Command::new(exe)
-        .args(["integrate", "--target", "claude", "--workspace", ws.to_str().unwrap()])
+        .args([
+            "integrate",
+            "--target",
+            "claude",
+            "--workspace",
+            ws.to_str().unwrap(),
+        ])
         .output()
         .expect("Failed to run integrate claude");
     assert!(out_claude.status.success());
-    assert!(!ws.join("CLAUDE.md").exists(), "CLAUDE.md must NOT be created in workspace");
+    assert!(
+        !ws.join("CLAUDE.md").exists(),
+        "CLAUDE.md must NOT be created in workspace"
+    );
 
     let out_all = Command::new(exe)
-        .args(["integrate", "--target", "all", "--workspace", ws.to_str().unwrap()])
+        .args([
+            "integrate",
+            "--target",
+            "all",
+            "--workspace",
+            ws.to_str().unwrap(),
+        ])
         .output()
         .expect("Failed to run integrate all");
     assert!(out_all.status.success());
-    assert!(!ws.join("AGENTS.md").exists(), "AGENTS.md must NOT be created in workspace");
+    assert!(
+        !ws.join("AGENTS.md").exists(),
+        "AGENTS.md must NOT be created in workspace"
+    );
 
     // 2. Status command shows system status without scheduler
     let out_status = Command::new(exe)
@@ -1248,7 +1475,9 @@ fn test_cli_integrate_and_status_commands() {
     let update_err = String::from_utf8_lossy(&out_update.stderr);
     assert!(
         update_str.contains("Checking for updates") || update_err.contains("Update check failed"),
-        "Update output: {}, err: {}", update_str, update_err
+        "Update output: {}, err: {}",
+        update_str,
+        update_err
     );
 }
 
@@ -1259,43 +1488,63 @@ fn test_skill_packaging_and_compliance() {
         .join("experienced-llm")
         .join("SKILL.md");
 
-    assert!(skill_path.exists(), "skills/experienced-llm/SKILL.md must exist");
+    assert!(
+        skill_path.exists(),
+        "skills/experienced-llm/SKILL.md must exist"
+    );
 
     let content = fs::read_to_string(&skill_path).expect("Failed to read SKILL.md");
     let fm_re = regex::Regex::new(r"(?s)^---\r?\n(.*?)\r?\n---").unwrap();
-    let caps = fm_re.captures(&content).expect("SKILL.md must start with YAML frontmatter bounded by ---");
+    let caps = fm_re
+        .captures(&content)
+        .expect("SKILL.md must start with YAML frontmatter bounded by ---");
     let frontmatter = caps.get(1).unwrap().as_str();
 
     // 1. Name
     let name_re = regex::Regex::new(r"(?m)^name:\s*([\w\-]+)").unwrap();
-    let name_caps = name_re.captures(frontmatter).expect("Missing 'name' in YAML frontmatter");
+    let name_caps = name_re
+        .captures(frontmatter)
+        .expect("Missing 'name' in YAML frontmatter");
     assert_eq!(&name_caps[1], "experienced-llm");
 
     // 2. Description (< 200 chars, > 20 chars)
     let desc_re = regex::Regex::new(r"(?m)^description:\s*(.+)$").unwrap();
-    let desc_caps = desc_re.captures(frontmatter).expect("Missing 'description' in YAML frontmatter");
+    let desc_caps = desc_re
+        .captures(frontmatter)
+        .expect("Missing 'description' in YAML frontmatter");
     let desc = desc_caps[1].trim();
     assert!(desc.len() < 200, "Description must be < 200 chars");
     assert!(desc.len() > 20, "Description must be > 20 chars");
 
     // 3. Version
     let ver_re = regex::Regex::new(r"(?m)^version:\s*(.+)$").unwrap();
-    let ver_caps = ver_re.captures(frontmatter).expect("Missing 'version' in YAML frontmatter");
+    let ver_caps = ver_re
+        .captures(frontmatter)
+        .expect("Missing 'version' in YAML frontmatter");
     assert_eq!(ver_caps[1].trim(), "1.1.0");
 
     // 4. Author
     let author_re = regex::Regex::new(r"(?m)^author:\s*(.+)$").unwrap();
-    let author_caps = author_re.captures(frontmatter).expect("Missing 'author' in YAML frontmatter");
+    let author_caps = author_re
+        .captures(frontmatter)
+        .expect("Missing 'author' in YAML frontmatter");
     assert_eq!(author_caps[1].trim(), "developer88");
 
     // 5. Repository
     let repo_re = regex::Regex::new(r"(?m)^repository:\s*(.+)$").unwrap();
-    let repo_caps = repo_re.captures(frontmatter).expect("Missing 'repository' in YAML frontmatter");
-    assert_eq!(repo_caps[1].trim(), "https://github.com/developer88/experienced-llms");
+    let repo_caps = repo_re
+        .captures(frontmatter)
+        .expect("Missing 'repository' in YAML frontmatter");
+    assert_eq!(
+        repo_caps[1].trim(),
+        "https://github.com/developer88/experienced-llms"
+    );
 
     // 6. License
     let lic_re = regex::Regex::new(r"(?m)^license:\s*(.+)$").unwrap();
-    let lic_caps = lic_re.captures(frontmatter).expect("Missing 'license' in YAML frontmatter");
+    let lic_caps = lic_re
+        .captures(frontmatter)
+        .expect("Missing 'license' in YAML frontmatter");
     assert_eq!(lic_caps[1].trim(), "MIT");
 
     // 7. Keywords
@@ -1366,13 +1615,20 @@ fn test_legacy_older_rule_requires_exact_match() {
     .unwrap();
     let f_git = experienced_llms::db::insert_fact(
         &conn,
-        &MemoryFact::new(FactCategory::DefensiveHeuristic, "Always verify git status before commit"),
+        &MemoryFact::new(
+            FactCategory::DefensiveHeuristic,
+            "Always verify git status before commit",
+        ),
     )
     .unwrap();
-    conn.execute("UPDATE memory_facts SET is_consolidated = 1 WHERE id IN (?, ?)", rusqlite::params![f_npm, f_git])
-        .unwrap();
+    conn.execute(
+        "UPDATE memory_facts SET is_consolidated = 1 WHERE id IN (?, ?)",
+        rusqlite::params![f_npm, f_git],
+    )
+    .unwrap();
 
-    let consolidator = experienced_llms::consolidator::InterdayConsolidator::with_home(None, Some(home_dir));
+    let consolidator =
+        experienced_llms::consolidator::InterdayConsolidator::with_home(None, Some(home_dir));
 
     // Fragment ("npm") and empty string ("") must NOT supersede unrelated or all active rules
     let payload_fragment = serde_json::json!({
@@ -1393,8 +1649,14 @@ fn test_legacy_older_rule_requires_exact_match() {
 
     let active_after_fragment = experienced_llms::db::get_active_facts(&conn, None).unwrap();
     let active_ids: Vec<i64> = active_after_fragment.iter().filter_map(|f| f.id).collect();
-    assert!(active_ids.contains(&f_npm), "Fragment 'npm' must not supersede full rule");
-    assert!(active_ids.contains(&f_git), "Empty older_rule must not supersede git rule");
+    assert!(
+        active_ids.contains(&f_npm),
+        "Fragment 'npm' must not supersede full rule"
+    );
+    assert!(
+        active_ids.contains(&f_git),
+        "Empty older_rule must not supersede git rule"
+    );
 
     // Exact case-insensitive trimmed match MUST supersede only the matching rule
     let payload_exact = serde_json::json!({
@@ -1414,8 +1676,136 @@ fn test_legacy_older_rule_requires_exact_match() {
 
     let active_after_exact = experienced_llms::db::get_active_facts(&conn, None).unwrap();
     let active_ids_exact: Vec<i64> = active_after_exact.iter().filter_map(|f| f.id).collect();
-    assert!(!active_ids_exact.contains(&f_npm), "Exact match should supersede f_npm");
-    assert!(active_ids_exact.contains(&f_git), "Unmatched rule f_git must remain active");
+    assert!(
+        !active_ids_exact.contains(&f_npm),
+        "Exact match should supersede f_npm"
+    );
+    assert!(
+        active_ids_exact.contains(&f_git),
+        "Unmatched rule f_git must remain active"
+    );
 }
 
+#[test]
+fn test_config_never_persists_env_api_keys_and_sets_0600() {
+    let dir = tempdir().expect("Failed to create tempdir");
+    let exe = env!("CARGO_BIN_EXE_experienced-llms");
 
+    let output = Command::new(exe)
+        .args(["config", "--llm", "agy"])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .env("GEMINI_API_KEY", "secret-env-key-12345")
+        .output()
+        .expect("Failed to run experienced-llms config");
+    assert!(
+        output.status.success(),
+        "config --llm failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let cfg_path = dir.path().join("config.json");
+    let raw = fs::read_to_string(&cfg_path).expect("config.json should exist");
+    assert!(
+        !raw.contains("secret-env-key-12345"),
+        "Env-var API key must never be persisted to config.json"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "config.json must have 0600 permissions on Unix"
+        );
+    }
+}
+
+#[test]
+fn test_cli_log_rejects_invalid_category() {
+    let dir = tempdir().expect("Failed to create tempdir");
+    let exe = env!("CARGO_BIN_EXE_experienced-llms");
+
+    let output = Command::new(exe)
+        .args(["log", "Test rule", "--category", "invalid_cat"])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("Failed to run experienced-llms log");
+    assert!(
+        !output.status.success(),
+        "Invalid --category should fail instead of silently defaulting"
+    );
+}
+
+#[test]
+fn test_renderer_preserves_operational_timestamp_rules() {
+    let md = "# Master AI Experience\n\n## 1. User Directives & Preferences\n- Always log ISO-8601 timestamps in UTC\nLast consolidated: 2026-10-17\nGenerated at 2026-10-17\n";
+    let cleaned = experienced_llms::renderer::clean_markdown_experience(md);
+    assert!(cleaned.contains("Always log ISO-8601 timestamps in UTC"));
+    assert!(!cleaned.contains("Last consolidated:"));
+    assert!(!cleaned.contains("Generated at 2026-10-17"));
+}
+
+#[test]
+fn test_updater_tag_validation_and_semver() {
+    use experienced_llms::updater::{is_version_newer, validate_release_tag};
+
+    assert!(validate_release_tag("v1.1.0").is_ok());
+    assert!(validate_release_tag("1.1.0").is_ok());
+    assert!(validate_release_tag("../etc/passwd").is_err());
+    assert!(validate_release_tag("v1.0.0/extra").is_err());
+    assert!(validate_release_tag("v1.0.0?foo=bar").is_err());
+    assert!(validate_release_tag("v1.0.0#frag").is_err());
+    assert!(validate_release_tag("v1.0.0 bad").is_err());
+    assert!(validate_release_tag("").is_err());
+
+    assert!(is_version_newer("1.0.0", "1.1.0"));
+    assert!(is_version_newer("1.1.0-rc1", "1.1.0"));
+    assert!(!is_version_newer("1.1.0", "1.0.0"));
+    assert!(!is_version_newer("1.1.0", "1.1.0"));
+    assert!(!is_version_newer("1.1.0", "1.1.0-rc1"));
+}
+
+#[test]
+fn test_doctor_command_and_checks() {
+    let dir = tempdir().expect("Failed to create tempdir");
+    let exe = env!("CARGO_BIN_EXE_experienced-llms");
+
+    // Uninitialized home should fail doctor
+    let uninit = Command::new(exe)
+        .args(["doctor"])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("Failed to run doctor");
+    assert!(
+        !uninit.status.success(),
+        "doctor should fail on uninitialized home"
+    );
+
+    // Initialize with --llm sh (always in PATH on Unix/WSL) and --yes
+    let init = Command::new(exe)
+        .args(["init", "--yes", "--llm", "sh", "--skill-dir"])
+        .arg(dir.path().join("skill"))
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("Failed to run init");
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    let healthy = Command::new(exe)
+        .args(["doctor"])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("Failed to run doctor on initialized home");
+    let stdout = String::from_utf8_lossy(&healthy.stdout);
+    assert!(
+        healthy.status.success(),
+        "doctor should succeed on healthy home; stdout:\n{}\nstderr:\n{}",
+        stdout,
+        String::from_utf8_lossy(&healthy.stderr)
+    );
+    assert!(stdout.contains("Status: HEALTHY") || stdout.contains("Status: OK"));
+}

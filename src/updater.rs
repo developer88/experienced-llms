@@ -1,7 +1,7 @@
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
-use sha2::{Digest, Sha256};
 
 pub fn parse_sha256sums(sums_text: &str, asset_name: &str) -> Option<String> {
     for line in sums_text.lines() {
@@ -18,10 +18,7 @@ pub fn parse_sha256sums(sums_text: &str, asset_name: &str) -> Option<String> {
             Some(f) => f.trim_start_matches('*').trim_start_matches("./"),
             None => continue,
         };
-        if file == asset_name
-            && hash.len() == 64
-            && hash.chars().all(|c| c.is_ascii_hexdigit())
-        {
+        if file == asset_name && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
             return Some(hash.to_ascii_lowercase());
         }
     }
@@ -69,43 +66,128 @@ pub fn verify_file_sha256(
     Ok(actual)
 }
 
+pub fn validate_release_tag(tag: &str) -> Result<(), String> {
+    let trimmed = tag.trim();
+    if trimmed.is_empty() {
+        return Err("Release tag cannot be empty.".to_string());
+    }
+    if trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.chars().any(|c| c.is_whitespace())
+    {
+        return Err(format!(
+            "Invalid release tag '{}': must not contain '/', '\\', '..', '?', '#', or whitespace.",
+            tag
+        ));
+    }
+    Ok(())
+}
+
 pub fn get_asset_name() -> Result<&'static str, String> {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
 
     match (os, arch) {
-        ("linux", "x86_64") => Ok("experienced-llms-linux-x86_64-gnu"),
-        ("linux", "aarch64") => Ok("experienced-llms-linux-aarch64-gnu"),
+        ("linux", "x86_64") => {
+            #[cfg(target_env = "musl")]
+            {
+                Ok("experienced-llms-linux-x86_64-musl")
+            }
+            #[cfg(not(target_env = "musl"))]
+            {
+                Ok("experienced-llms-linux-x86_64-gnu")
+            }
+        }
         ("windows", "x86_64") => Ok("experienced-llms-windows-x86_64.exe"),
-        ("macos", "x86_64") => Ok("experienced-llms-darwin-x86_64"),
-        ("macos", "aarch64") => Ok("experienced-llms-darwin-arm64"),
+        ("linux", "aarch64") | ("macos", "x86_64") | ("macos", "aarch64") => Err(format!(
+            "Prebuilt release binaries are not currently published for {}-{}. Build from source instead:\n  cargo install --git https://github.com/developer88/experienced-llms --tag v{}",
+            os,
+            arch,
+            env!("CARGO_PKG_VERSION")
+        )),
         _ => Err(format!("Unsupported platform/arch: {}-{}", os, arch)),
     }
 }
 
-fn normalize_version(v: &str) -> String {
-    v.trim_start_matches('v')
-        .replace('-', "")
-        .replace('.', "")
-        .to_lowercase()
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Option<String>,
 }
 
-pub fn check_for_updates(tag: Option<&str>) -> Result<(String, String, String, bool), Box<dyn std::error::Error>> {
+fn parse_semver(v: &str) -> Option<SemVer> {
+    let clean = v.trim().trim_start_matches('v');
+    let (core, pre) = match clean.split_once('-') {
+        Some((c, p)) => (c, Some(p.to_ascii_lowercase())),
+        None => (clean, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+        prerelease: pre,
+    })
+}
+
+pub fn is_version_newer(current: &str, remote: &str) -> bool {
+    match (parse_semver(current), parse_semver(remote)) {
+        (Some(cur), Some(rem)) => {
+            let cur_core = (cur.major, cur.minor, cur.patch);
+            let rem_core = (rem.major, rem.minor, rem.patch);
+            if rem_core != cur_core {
+                return rem_core > cur_core;
+            }
+            match (&cur.prerelease, &rem.prerelease) {
+                (Some(_), None) => true,  // stable > prerelease
+                (None, Some(_)) => false, // prerelease < stable
+                (Some(c), Some(r)) => r > c,
+                (None, None) => false,
+            }
+        }
+        _ => remote.trim_start_matches('v') != current.trim_start_matches('v'),
+    }
+}
+
+pub fn check_for_updates(
+    tag: Option<&str>,
+) -> Result<(String, String, String, bool), Box<dyn std::error::Error>> {
+    if let Some(t) = tag {
+        validate_release_tag(t).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+    }
     let url = match tag {
         Some(t) => format!(
             "https://api.github.com/repos/developer88/experienced-llms/releases/tags/{}",
-            t
+            t.trim()
         ),
-        None => "https://api.github.com/repos/developer88/experienced-llms/releases/latest".to_string(),
+        None => {
+            "https://api.github.com/repos/developer88/experienced-llms/releases/latest".to_string()
+        }
     };
 
     let resp = match ureq::get(&url)
-        .set("User-Agent", &format!("experienced-llms/{}", env!("CARGO_PKG_VERSION")))
+        .set(
+            "User-Agent",
+            &format!("experienced-llms/{}", env!("CARGO_PKG_VERSION")),
+        )
         .call()
     {
         Ok(r) => r,
         Err(e) => {
-            return Err(format!("Failed to connect to GitHub Releases API ({}): {}", url, e).into());
+            return Err(
+                format!("Failed to connect to GitHub Releases API ({}): {}", url, e).into(),
+            );
         }
     };
 
@@ -117,12 +199,31 @@ pub fn check_for_updates(tag: Option<&str>) -> Result<(String, String, String, b
 
     let clean_remote = tag_name.trim_start_matches('v');
     let current = env!("CARGO_PKG_VERSION");
-    let is_newer = normalize_version(clean_remote) != normalize_version(current);
+    let is_newer = is_version_newer(current, clean_remote);
 
-    Ok((current.to_string(), clean_remote.to_string(), tag_name.to_string(), is_newer))
+    Ok((
+        current.to_string(),
+        clean_remote.to_string(),
+        tag_name.to_string(),
+        is_newer,
+    ))
 }
 
-pub fn run_self_update(check: bool, auto_yes: bool, tag: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run_self_update(
+    check: bool,
+    auto_yes: bool,
+    tag: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(t) = tag {
+        validate_release_tag(t).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+    }
+
+    // Best-effort cleanup of leftover .exe.old from a previous Windows self-update
+    #[cfg(windows)]
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = fs::remove_file(exe.with_extension("exe.old"));
+    }
+
     println!("[+] Checking for updates from GitHub Releases...");
     let (current, remote, tag_name, is_newer) = match check_for_updates(tag) {
         Ok(res) => res,
@@ -144,14 +245,14 @@ pub fn run_self_update(check: bool, auto_yes: bool, tag: Option<&str>) -> Result
         return Ok(());
     }
 
-    if !is_newer && tag.is_none() && !auto_yes {
+    if !is_newer && tag.is_none() {
         println!("[✓] Already up to date (version {}).", current);
         return Ok(());
     }
 
     let asset_name = get_asset_name().map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
     let release_tag = if let Some(t) = tag {
-        t.to_string()
+        t.trim().to_string()
     } else {
         tag_name
     };
@@ -171,7 +272,11 @@ pub fn run_self_update(check: bool, auto_yes: bool, tag: Option<&str>) -> Result
     {
         Ok(r) => r,
         Err(e) => {
-            return Err(format!("Failed to download release asset from {}: {}", download_url, e).into());
+            return Err(format!(
+                "Failed to download release asset from {}: {}",
+                download_url, e
+            )
+            .into());
         }
     };
 
@@ -192,7 +297,9 @@ pub fn run_self_update(check: bool, auto_yes: bool, tag: Option<&str>) -> Result
         Ok(r) => r,
         Err(e) => {
             let _ = fs::remove_file(&temp_exe);
-            return Err(format!("Failed to download SHA256SUMS.txt from {}: {}", sums_url, e).into());
+            return Err(
+                format!("Failed to download SHA256SUMS.txt from {}: {}", sums_url, e).into(),
+            );
         }
     };
     let sums_text = match sums_resp.into_string() {
@@ -210,6 +317,66 @@ pub fn run_self_update(check: bool, auto_yes: bool, tag: Option<&str>) -> Result
         }
     };
     println!("[✓] SHA-256 checksum verified ({})", verified_hash);
+
+    // Optional / enforced minisign signature verification for SHA256SUMS.txt
+    let sig_url = format!(
+        "https://github.com/developer88/experienced-llms/releases/download/{}/SHA256SUMS.txt.minisig",
+        release_tag
+    );
+    let require_sig = std::env::var("EXPERIENCED_LLMS_REQUIRE_SIG")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let pubkey_opt = std::env::var("EXPERIENCED_LLMS_MINISIGN_PUBKEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+
+    match ureq::get(&sig_url)
+        .set("User-Agent", &format!("experienced-llms/{}", current))
+        .call()
+    {
+        Ok(sig_resp) => {
+            if let Ok(sig_text) = sig_resp.into_string() {
+                if let (Some(pubkey), true) = (
+                    pubkey_opt.as_deref(),
+                    crate::config::command_exists("minisign"),
+                ) {
+                    let tmp_sums = current_exe.with_extension("tmp_sums");
+                    let tmp_sig = current_exe.with_extension("tmp_sums.minisig");
+                    let _ = fs::write(&tmp_sums, &sums_text);
+                    let _ = fs::write(&tmp_sig, &sig_text);
+                    let status = std::process::Command::new("minisign")
+                        .arg("-Vm")
+                        .arg(&tmp_sums)
+                        .arg("-x")
+                        .arg(&tmp_sig)
+                        .arg("-P")
+                        .arg(pubkey)
+                        .status();
+                    let _ = fs::remove_file(&tmp_sums);
+                    let _ = fs::remove_file(&tmp_sig);
+                    match status {
+                        Ok(s) if s.success() => {
+                            println!("[✓] Minisign signature verified for SHA256SUMS.txt");
+                        }
+                        _ => {
+                            let _ = fs::remove_file(&temp_exe);
+                            return Err(
+                                "Minisign signature verification failed for SHA256SUMS.txt.".into(),
+                            );
+                        }
+                    }
+                } else if require_sig {
+                    let _ = fs::remove_file(&temp_exe);
+                    return Err("EXPERIENCED_LLMS_REQUIRE_SIG is set, but 'minisign' CLI or EXPERIENCED_LLMS_MINISIGN_PUBKEY is missing.".into());
+                }
+            }
+        }
+        Err(_) if require_sig => {
+            let _ = fs::remove_file(&temp_exe);
+            return Err(format!("EXPERIENCED_LLMS_REQUIRE_SIG is set, but SHA256SUMS.txt.minisig could not be downloaded from {}.", sig_url).into());
+        }
+        Err(_) => {}
+    }
 
     #[cfg(unix)]
     {
@@ -243,7 +410,10 @@ pub fn run_self_update(check: bool, auto_yes: bool, tag: Option<&str>) -> Result
     crate::integrations::ensure_skill_with_prompt(None, auto_yes)?;
     crate::config::ensure_llm_cmd_with_prompt(auto_yes, None)?;
     let (count, _) = crate::renderer::rebuild_master_experience(None, None)?;
-    println!("[✓] Re-rendered active experience ({} active facts).", count);
+    println!(
+        "[✓] Re-rendered active experience ({} active facts).",
+        count
+    );
     println!("==========================================================");
     println!("  [✔] Experienced LLMs updated successfully to {}!", remote);
     println!("==========================================================");

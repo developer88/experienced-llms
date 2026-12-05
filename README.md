@@ -147,7 +147,7 @@ For detailed architecture, JSON schemas, and template customization, see [Consol
 | `experienced-llms config` | `--llm "<cmd>"`, `--clear-llm`, `--max-words`, `--skill-dir`, `--show` | View or adjust configuration (LLM CLI command, word limits, skill path) |
 | `experienced-llms update` | `--check`, `--yes`, `--tag` | Perform automated in-place self-update to latest release |
 | `experienced-llms init` | `--llm "<cmd>"`, `--skill-dir <PATH>`, `--db-path <PATH>`, `--yes` | Initialize SQLite schema, directories, template, LLM command, and configure agent skill |
-| `experienced-llms --version` | `-v` | Display version information (`1.1.0`) |
+| `experienced-llms --version` | `-V` | Display version information (`1.1.0`) |
 
 ---
 

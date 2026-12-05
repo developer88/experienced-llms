@@ -613,8 +613,27 @@ if (-not $InstalledLocal) {
 
   if (-not $DownloadSuccess) {
     if (Get-Command cargo -ErrorAction SilentlyContinue) {
-      Write-StepSuccess "Cargo detected. Compiling and installing directly from source..."
-      cargo install --git "https://github.com/$Repo" --bin experienced-llms --root "$env:LOCALAPPDATA\Programs\experienced-llms"
+      $pinnedTag = $null
+      if ($VersionTag -and $VersionTag -ne "latest") {
+        $pinnedTag = $VersionTag
+      } else {
+        try {
+          $relInfo = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing -ErrorAction Stop
+          $pinnedTag = $relInfo.tag_name
+        } catch {
+          $pinnedTag = $null
+        }
+      }
+      if ($pinnedTag) {
+        Write-StepSuccess "Cargo detected. Compiling from pinned release tag $pinnedTag..."
+        cargo install --git "https://github.com/$Repo" --tag "$pinnedTag" --bin experienced-llms --root "$env:LOCALAPPDATA\Programs\experienced-llms"
+      } elseif ($env:EXPERIENCED_LLMS_ALLOW_UNPINNED -eq "1") {
+        Write-StepWarning "EXPERIENCED_LLMS_ALLOW_UNPINNED=1 set; compiling from unpinned main branch..."
+        cargo install --git "https://github.com/$Repo" --bin experienced-llms --root "$env:LOCALAPPDATA\Programs\experienced-llms"
+      } else {
+        Write-StepError "Could not resolve a release tag for pinned Cargo build. Set EXPERIENCED_LLMS_ALLOW_UNPINNED=1 to build from main."
+        exit 1
+      }
       if (-not (Test-Path $DestExe)) {
         Write-StepError "Cargo build completed but $DestExe was not found."
         exit 1

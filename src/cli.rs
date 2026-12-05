@@ -3,15 +3,16 @@ use std::fs;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use crate::autoconsolidate;
 use crate::config;
 use crate::consolidator;
 use crate::db;
+use crate::doctor;
 use crate::integrations;
 use crate::intraday;
 use crate::llm_client;
 use crate::models::FactCategory;
 use crate::renderer;
-use crate::autoconsolidate;
 use crate::updater;
 
 #[derive(Parser, Debug)]
@@ -57,6 +58,9 @@ pub enum Commands {
 
     /// Show active facts, last consolidation date, and engine status
     Status,
+
+    /// Run diagnostic checks on environment, config, SQLite, LLM CLI, and skill sync
+    Doctor,
 
     /// Install instructions into AI agents (Antigravity skill)
     #[command(hide = true)]
@@ -178,7 +182,12 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Init { db_path, skill_dir, llm, yes } => {
+        Commands::Init {
+            db_path,
+            skill_dir,
+            llm,
+            yes,
+        } => {
             println!("Initializing Experienced LLMs...");
             config::ensure_directories()?;
             config::ensure_template_with_prompt(&config::get_experienced_home(), yes)?;
@@ -189,11 +198,20 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             config::ensure_llm_cmd_with_prompt(yes, llm.as_deref())?;
             db::init_db(db_path.as_deref())?;
             let (count, _) = renderer::rebuild_master_experience(db_path.as_deref(), None)?;
-            println!("Initialized Experienced LLMs at: {}", config::get_experienced_home().display());
+            println!(
+                "Initialized Experienced LLMs at: {}",
+                config::get_experienced_home().display()
+            );
             println!("Rendered active experience with {} facts.", count);
         }
 
-        Commands::Config { llm, clear_llm, max_words, skill_dir, show } => {
+        Commands::Config {
+            llm,
+            clear_llm,
+            max_words,
+            skill_dir,
+            show,
+        } => {
             let mut cfg = config::load_config();
             let mut mutated = false;
 
@@ -227,7 +245,8 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
 
             if mutated {
                 config::save_config(&cfg)?;
-            } else if show || true {
+            }
+            if !mutated || show {
                 let cfg_file = config::get_config_file();
                 println!("Experienced LLMs Configuration ({}):", cfg_file.display());
                 match &cfg.external_llm_cmd {
@@ -259,21 +278,37 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             reason,
             session_id,
         } => {
-            let cat = FactCategory::from_str(&category).unwrap_or(FactCategory::UserPreference);
-            let scope_opt = if scope.trim().is_empty() { None } else { Some(scope.as_str()) };
-            let reason_opt = if reason.trim().is_empty() { None } else { Some(reason.as_str()) };
-            let session_opt = if session_id.trim().is_empty() { None } else { Some(session_id.as_str()) };
+            let cat = FactCategory::from_str(&category).map_err(|_| {
+                format!(
+                    "Invalid --category '{}'. Valid categories: user_preference, defensive_heuristic, technical_decision, mistake_correction, project_gotcha",
+                    category
+                )
+            })?;
+            let scope_opt = if scope.trim().is_empty() {
+                None
+            } else {
+                Some(scope.as_str())
+            };
+            let reason_opt = if reason.trim().is_empty() {
+                None
+            } else {
+                Some(reason.as_str())
+            };
+            let session_opt = if session_id.trim().is_empty() {
+                None
+            } else {
+                Some(session_id.as_str())
+            };
 
-            let fact = intraday::log_intraday(
-                &statement,
-                cat,
-                scope_opt,
-                reason_opt,
-                session_opt,
-                None,
-            )?;
+            let fact =
+                intraday::log_intraday(&statement, cat, scope_opt, reason_opt, session_opt, None)?;
 
-            println!("Logged [{}] ({}): {}", fact.category.as_str().to_uppercase(), fact.scope, fact.rule_statement);
+            println!(
+                "Logged [{}] ({}): {}",
+                fact.category.as_str().to_uppercase(),
+                fact.scope,
+                fact.rule_statement
+            );
 
             // Auto-consolidation: check if previous consolidation was on a previous day
             // Fails hard if auto-consolidation is needed and cannot complete
@@ -293,6 +328,14 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
 
+        Commands::Doctor => {
+            let report = doctor::run_doctor_checks(None, None);
+            doctor::print_doctor_report(&report);
+            if report.has_failures() {
+                std::process::exit(1);
+            }
+        }
+
         Commands::Status => {
             let home = config::get_experienced_home();
             let master_file = config::get_master_experience_file();
@@ -301,7 +344,11 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             println!("Home: {}", home.display());
             println!(
                 "Master Experience: {}",
-                if master_file.exists() { "Exists" } else { "Not yet created" }
+                if master_file.exists() {
+                    "Exists"
+                } else {
+                    "Not yet created"
+                }
             );
 
             let cfg = config::load_config();
@@ -312,7 +359,11 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
 
             if let Some(lock_meta) = autoconsolidate::get_lock_status(&home) {
                 let remaining = lock_meta.expires_at_unix - chrono::Utc::now().timestamp();
-                println!("Consolidation Lock: Active (expires in {}s, PID: {})", remaining.max(0), lock_meta.pid);
+                println!(
+                    "Consolidation Lock: Active (expires in {}s, PID: {})",
+                    remaining.max(0),
+                    lock_meta.pid
+                );
             }
 
             if db_path.exists() {
@@ -333,7 +384,13 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         for f in facts.iter().take(15) {
                             let id_str = f.id.map(|i| format!("#{}", i)).unwrap_or_default();
-                            println!("  {} [{}] ({}): {}", id_str, f.category.as_str(), f.scope, f.rule_statement);
+                            println!(
+                                "  {} [{}] ({}): {}",
+                                id_str,
+                                f.category.as_str(),
+                                f.scope,
+                                f.rule_statement
+                            );
                         }
                         if facts.len() > 15 {
                             println!("  ... and {} more.", facts.len() - 15);
@@ -352,11 +409,18 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        Commands::Integrate { target, workspace: _ } => {
+        Commands::Integrate {
+            target,
+            workspace: _,
+        } => {
             let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
             match target.to_lowercase().as_str() {
                 "antigravity" | "gemini" => {
-                    let dir = home.join(".gemini").join("config").join("skills").join("experienced-llms");
+                    let dir = home
+                        .join(".gemini")
+                        .join("config")
+                        .join("skills")
+                        .join("experienced-llms");
                     let msg = integrations::install_antigravity(Some(&dir))?;
                     println!("[+] {}", msg);
                 }
@@ -398,19 +462,21 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             };
 
             let home = config::get_experienced_home();
-            let lock = autoconsolidate::ConsolidationLock::try_acquire(&home).ok().flatten();
+            let lock = match autoconsolidate::ConsolidationLock::try_acquire(&home)? {
+                Some(l) => l,
+                None => {
+                    eprintln!(
+                        "[-] Consolidation aborted: another consolidation is currently in progress (active lock in {}).",
+                        home.display()
+                    );
+                    std::process::exit(1);
+                }
+            };
 
             let consolidator = consolidator::InterdayConsolidator::new(Some(client));
             let engine_type = "cli_external_cmd";
-            let res = consolidator.consolidate(
-                date.as_deref(),
-                max_words,
-                Some(engine_type),
-                None,
-            );
-            if let Some(l) = lock {
-                l.release();
-            }
+            let res = consolidator.consolidate(date.as_deref(), max_words, Some(engine_type), None);
+            lock.release();
 
             match res {
                 Ok((master_path, summary)) => {
@@ -447,5 +513,3 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
-
-

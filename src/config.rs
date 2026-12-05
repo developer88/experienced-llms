@@ -14,13 +14,10 @@ pub const STARTER_EXPERIENCE_TEMPLATE: &str = r#"# Master AI Experience
 ## 2. Defensive Safeguards & Heuristics
 - (None recorded yet)
 
-## 3. Project-Specific Constraints
+## 3. Anti-Patterns & Critical Gotchas
 - (None recorded yet)
 
-## 4. Anti-Patterns & Critical Gotchas
-- (None recorded yet)
-
-## 5. Mistake Corrections & Fixes
+## 4. Mistake Corrections & Fixes
 - (None recorded yet)
 "#;
 
@@ -56,7 +53,9 @@ pub fn resolve_path(p: impl AsRef<Path>) -> PathBuf {
     // Expand ~
     let expanded = if p_str.starts_with('~') {
         if let Some(home) = dirs::home_dir() {
-            let without_tilde = p_str.trim_start_matches('~').trim_start_matches(['/', '\\']);
+            let without_tilde = p_str
+                .trim_start_matches('~')
+                .trim_start_matches(['/', '\\']);
             home.join(without_tilde)
         } else {
             p_ref.to_path_buf()
@@ -180,18 +179,24 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             provider: default_provider(),
-            gemini_api_key: env::var("GEMINI_API_KEY").unwrap_or_default(),
+            gemini_api_key: String::new(),
             gemini_model: env::var("GEMINI_MODEL").unwrap_or_else(|_| default_gemini_model()),
-            claude_api_key: env::var("ANTHROPIC_API_KEY").unwrap_or_default(),
+            claude_api_key: String::new(),
             claude_model: env::var("CLAUDE_MODEL").unwrap_or_else(|_| default_claude_model()),
-            openai_api_key: env::var("OPENAI_API_KEY").unwrap_or_default(),
+            openai_api_key: String::new(),
             openai_model: env::var("OPENAI_MODEL").unwrap_or_else(|_| default_openai_model()),
-            openai_base_url: env::var("OPENAI_BASE_URL").unwrap_or_else(|_| default_openai_base_url()),
-            ollama_base_url: env::var("OLLAMA_BASE_URL").unwrap_or_else(|_| default_ollama_base_url()),
+            openai_base_url: env::var("OPENAI_BASE_URL")
+                .unwrap_or_else(|_| default_openai_base_url()),
+            ollama_base_url: env::var("OLLAMA_BASE_URL")
+                .unwrap_or_else(|_| default_ollama_base_url()),
             ollama_model: env::var("OLLAMA_MODEL").unwrap_or_else(|_| default_ollama_model()),
             max_experience_words: default_max_experience_words(),
-            external_llm_cmd: env::var("EXPERIENCED_LLMS_EXTERNAL_CMD").ok().filter(|s| !s.trim().is_empty()),
-            skill_dir: env::var("EXPERIENCED_LLMS_SKILL_DIR").ok().filter(|s| !s.trim().is_empty()),
+            external_llm_cmd: env::var("EXPERIENCED_LLMS_EXTERNAL_CMD")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            skill_dir: env::var("EXPERIENCED_LLMS_SKILL_DIR")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
         }
     }
 }
@@ -212,7 +217,7 @@ pub fn save_configured_skill_dir(dir: &Path) -> std::io::Result<()> {
     save_config(&cfg)
 }
 
-pub fn load_config() -> Config {
+pub fn load_config_from_disk() -> Config {
     let mut config = Config::default();
     let config_path = get_config_file();
     if config_path.exists() {
@@ -222,6 +227,11 @@ pub fn load_config() -> Config {
             }
         }
     }
+    config
+}
+
+pub fn load_config() -> Config {
+    let mut config = load_config_from_disk();
 
     // Apply environment variable overrides if present
     if let Ok(key) = env::var("GEMINI_API_KEY") {
@@ -244,9 +254,36 @@ pub fn load_config() -> Config {
 
 pub fn save_config(config: &Config) -> std::io::Result<()> {
     ensure_directories()?;
-    let content = serde_json::to_string_pretty(config)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    fs::write(get_config_file(), content)?;
+    let disk_cfg = load_config_from_disk();
+    let mut to_save = config.clone();
+
+    // Never persist env-var-sourced API keys into config.json
+    if let Ok(env_key) = env::var("GEMINI_API_KEY") {
+        if !env_key.trim().is_empty() && to_save.gemini_api_key == env_key {
+            to_save.gemini_api_key = disk_cfg.gemini_api_key;
+        }
+    }
+    if let Ok(env_key) = env::var("ANTHROPIC_API_KEY") {
+        if !env_key.trim().is_empty() && to_save.claude_api_key == env_key {
+            to_save.claude_api_key = disk_cfg.claude_api_key;
+        }
+    }
+    if let Ok(env_key) = env::var("OPENAI_API_KEY") {
+        if !env_key.trim().is_empty() && to_save.openai_api_key == env_key {
+            to_save.openai_api_key = disk_cfg.openai_api_key;
+        }
+    }
+
+    let config_path = get_config_file();
+    let content = serde_json::to_string_pretty(&to_save).map_err(std::io::Error::other)?;
+    fs::write(&config_path, content)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600))?;
+    }
+
     // Clear any stale failure lock when configuration is updated
     let lock_path = get_experienced_home().join("consolidation.lock");
     let _ = fs::remove_file(lock_path);
@@ -273,7 +310,10 @@ pub fn detect_available_llm_cli() -> Option<(&'static str, &'static str)> {
     }
 }
 
-pub fn ensure_llm_cmd_with_prompt(auto_yes: bool, cli_llm: Option<&str>) -> std::io::Result<Option<String>> {
+pub fn ensure_llm_cmd_with_prompt(
+    auto_yes: bool,
+    cli_llm: Option<&str>,
+) -> std::io::Result<Option<String>> {
     let mut cfg = load_config();
 
     if let Some(cmd) = cli_llm {
@@ -303,7 +343,10 @@ pub fn ensure_llm_cmd_with_prompt(auto_yes: bool, cli_llm: Option<&str>) -> std:
         std::io::stdin().read_line(&mut line)?;
         let trimmed = line.trim();
 
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes") {
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("y")
+            || trimmed.eq_ignore_ascii_case("yes")
+        {
             println!("[✓] Kept current LLM CLI command: '{}'", current);
             Ok(Some(current.clone()))
         } else if trimmed.eq_ignore_ascii_case("n") || trimmed.eq_ignore_ascii_case("no") {
@@ -332,13 +375,19 @@ pub fn ensure_llm_cmd_with_prompt(auto_yes: bool, cli_llm: Option<&str>) -> std:
     } else {
         if let Some((name, suggested)) = detect_available_llm_cli() {
             println!("[+] Detected '{}' in PATH.", name);
-            print!("    Use '{}' for memory consolidation? [Y/n] (or enter custom command): ", suggested);
+            print!(
+                "    Use '{}' for memory consolidation? [Y/n] (or enter custom command): ",
+                suggested
+            );
             std::io::stdout().flush()?;
             let mut line = String::new();
             std::io::stdin().read_line(&mut line)?;
             let trimmed = line.trim();
 
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes") {
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("y")
+                || trimmed.eq_ignore_ascii_case("yes")
+            {
                 cfg.external_llm_cmd = Some(suggested.to_string());
                 save_config(&cfg)?;
                 println!("[✓] Configured LLM CLI command: '{}'", suggested);
@@ -373,13 +422,19 @@ pub fn ensure_llm_cmd_with_prompt(auto_yes: bool, cli_llm: Option<&str>) -> std:
     }
 }
 
-pub fn ensure_template_with_prompt(home: &Path, auto_yes: bool) -> std::io::Result<Option<PathBuf>> {
+pub fn ensure_template_with_prompt(
+    home: &Path,
+    auto_yes: bool,
+) -> std::io::Result<Option<PathBuf>> {
     fs::create_dir_all(home)?;
     let template_file = home.join("template.md");
     if template_file.exists() {
         let existing = fs::read_to_string(&template_file)?;
         if existing.trim() == DEFAULT_CONSOLIDATION_TEMPLATE.trim() {
-            println!("[✓] Consolidation template is up to date: {}", template_file.display());
+            println!(
+                "[✓] Consolidation template is up to date: {}",
+                template_file.display()
+            );
             return Ok(None);
         }
 
@@ -395,7 +450,10 @@ pub fn ensure_template_with_prompt(home: &Path, auto_yes: bool) -> std::io::Resu
         }
     } else {
         fs::write(&template_file, DEFAULT_CONSOLIDATION_TEMPLATE)?;
-        println!("[+] Created default consolidation template: {}", template_file.display());
+        println!(
+            "[+] Created default consolidation template: {}",
+            template_file.display()
+        );
         Ok(None)
     }
 }

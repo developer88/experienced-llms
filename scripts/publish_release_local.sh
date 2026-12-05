@@ -38,6 +38,13 @@ if ! command -v gh &> /dev/null; then
     exit 1
 fi
 
+# Sign SHA256SUMS.txt with minisign if available
+MINISIGN_KEY="${MINISIGN_SECRET_KEY:-${HOME}/.experienced-llms/minisign.key}"
+if [ -f "${DIST_DIR}/SHA256SUMS.txt" ] && command -v minisign &> /dev/null && [ -f "${MINISIGN_KEY}" ]; then
+    echo "[+] Signing SHA256SUMS.txt with minisign..."
+    minisign -S -s "${MINISIGN_KEY}" -m "${DIST_DIR}/SHA256SUMS.txt" -x "${DIST_DIR}/SHA256SUMS.txt.minisig"
+fi
+
 # Check if release already exists
 if gh release view "${TAG}" &> /dev/null; then
     echo "[+] Release '${TAG}' exists. Uploading local artifacts from ./dist/..."

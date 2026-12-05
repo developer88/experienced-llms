@@ -2,46 +2,71 @@ use regex::Regex;
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::config;
 use crate::db;
 use crate::models::{FactCategory, MemoryFact};
 
+fn re_comment() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?s)<!--.*?-->").expect("valid comment regex"))
+}
+
+fn re_timestamps() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?im)^\s*(?:last consolidated|generated at|timestamp)(?:\s*[:=]|\s+\d).*$\n?")
+            .expect("valid timestamp regex")
+    })
+}
+
+fn re_newlines() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\n{3,}").expect("valid newlines regex"))
+}
+
 /// Strips HTML comments and generation timestamps to enforce zero token waste.
 pub fn clean_markdown_experience(raw_md: &str) -> String {
-    // Strip HTML comments: <!-- ... -->
-    let re_comment = Regex::new(r"(?s)<!--.*?-->").unwrap();
-    let cleaned = re_comment.replace_all(raw_md, "");
-
-    // Strip generation timestamps or metadata lines
-    let re_timestamps = Regex::new(r"(?im)^.*(last consolidated|generated at|timestamp).*$\n?").unwrap();
-    let cleaned = re_timestamps.replace_all(&cleaned, "");
-
-    // Normalize multiple newlines
-    let re_newlines = Regex::new(r"\n{3,}").unwrap();
-    let cleaned = re_newlines.replace_all(&cleaned, "\n\n");
+    let cleaned = re_comment().replace_all(raw_md, "");
+    let cleaned = re_timestamps().replace_all(&cleaned, "");
+    let cleaned = re_newlines().replace_all(&cleaned, "\n\n");
 
     format!("{}\n", cleaned.trim())
 }
 
 /// Renders clean, authoritative EXPERIENCE.md directly from active SQLite facts without calling LLM.
 pub fn render_active_experience_markdown(facts: &[MemoryFact], max_words: Option<usize>) -> String {
-    let categories = [
-        (FactCategory::UserPreference, "## 1. User Directives & Preferences"),
-        (FactCategory::DefensiveHeuristic, "## 2. Defensive Safeguards & Heuristics"),
-        (FactCategory::TechnicalDecision, "## 3. Project-Specific Constraints"),
-        (FactCategory::ProjectGotcha, "## 4. Anti-Patterns & Critical Gotchas"),
-        (FactCategory::MistakeCorrection, "## 5. Mistake Corrections & Fixes"),
+    let sections: [(&[FactCategory], &str); 4] = [
+        (
+            &[FactCategory::UserPreference],
+            "## 1. User Directives & Preferences",
+        ),
+        (
+            &[
+                FactCategory::DefensiveHeuristic,
+                FactCategory::TechnicalDecision,
+            ],
+            "## 2. Defensive Safeguards & Heuristics",
+        ),
+        (
+            &[FactCategory::ProjectGotcha],
+            "## 3. Anti-Patterns & Critical Gotchas",
+        ),
+        (
+            &[FactCategory::MistakeCorrection],
+            "## 4. Mistake Corrections & Fixes",
+        ),
     ];
 
-    let mut lines = vec![
-        "# Master AI Experience".to_string(),
-        "".to_string(),
-    ];
+    let mut lines = vec!["# Master AI Experience".to_string(), "".to_string()];
 
     let mut seen_statements = HashSet::new();
-    for (cat_enum, header) in categories {
-        let matching: Vec<&MemoryFact> = facts.iter().filter(|f| f.category == cat_enum).collect();
+    for (cat_enums, header) in sections {
+        let matching: Vec<&MemoryFact> = facts
+            .iter()
+            .filter(|f| cat_enums.contains(&f.category))
+            .collect();
         lines.push(header.to_string());
         let mut has_items = false;
 
@@ -88,11 +113,7 @@ pub fn rebuild_master_experience(
     max_words: Option<usize>,
 ) -> Result<(usize, String), rusqlite::Error> {
     config::ensure_directories().map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(
-            0,
-            rusqlite::types::Type::Text,
-            Box::new(e),
-        )
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
     })?;
 
     let conn = db::get_connection(db_path)?;
@@ -100,7 +121,9 @@ pub fn rebuild_master_experience(
     let rendered_md = render_active_experience_markdown(&active_facts, max_words);
 
     let master_file = config::get_master_experience_file();
-    let _ = fs::write(master_file, &rendered_md);
+    fs::write(master_file, &rendered_md).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })?;
 
     Ok((active_facts.len(), rendered_md))
 }
