@@ -1,6 +1,6 @@
 [package]
 name = "experienced-llms"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 authors = ["Andrey Eremin <andrey.eremin.de@gmail.com>"]
 description = "Autonomous memory & operational wisdom engine for AI coding agents"

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.2] - 2026-12-06
+
+### Changed
+- **Linux Release Archive Naming**: Renamed Linux release archives in `Dockerfile.release` from `experienced-llms-x86_64-unknown-linux-{gnu,musl}.tar.gz` to `experienced-llms-x86_64-generic-linux-{gnu,musl}.tar.gz`.
+
+---
+
 ## [1.2.1] - 2026-12-06
 
 ### Fixed
