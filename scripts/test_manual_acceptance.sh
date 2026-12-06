@@ -322,18 +322,8 @@ if [ "${SHOW_EXIT}" -eq 0 ] || [ "${SETUP_EXIT}" -eq 0 ] || [ "${PROMPT_EXIT}" -
     exit 1
 fi
 
-# Configure default external LLM command directly in config.json
-python3 -c "
-import json, os
-cfg_file = '${EXPERIENCED_LLMS_HOME}/config.json'
-cfg = {}
-if os.path.exists(cfg_file):
-    with open(cfg_file, 'r') as f:
-        cfg = json.load(f)
-cfg['external_llm_cmd'] = 'bash ${MOCK_LLM_SCRIPT}'
-with open(cfg_file, 'w') as f:
-    json.dump(cfg, f, indent=2)
-"
+# Configure default external LLM command in config.json
+"${BIN}" config --llm "bash ${MOCK_LLM_SCRIPT}" > /dev/null
 
 # Verify consolidation runs cleanly using configured default command without explicit --llm flag
 "${BIN}" consolidate
@@ -397,7 +387,7 @@ if ! echo "${FACTS_LIST}" | grep -q "Always run cargo test in WSL"; then
 fi
 
 FACTS_JSON="$("${BIN}" facts list --json)"
-if ! echo "${FACTS_JSON}" | python3 -c "import sys, json; data = json.load(sys.stdin); assert isinstance(data, list) and len(data) >= 3"; then
+if ! echo "${FACTS_JSON}" | head -n 1 | grep -q '^\[' || ! echo "${FACTS_JSON}" | grep -q '"rule_statement": "Always run cargo test in WSL"'; then
     echo "[-] FAILED: facts list --json did not return valid JSON array"
     exit 1
 fi

@@ -33,11 +33,14 @@ CMD ["bash", "-c", "\
     echo '===================================================' && \
     bash scripts/run_all_tests.sh && \
     echo '=== Testing CLI Shims & Intraday Logging in Container ===' && \
+    echo '{\"updated_experience_markdown\":\"# Master AI Experience - Isolated Docker test fact\",\"processed_pending_ids\":[1],\"superseded_fact_ids\":[],\"summary_of_changes\":\"Docker test\"}' > /tmp/mock.json && \
+    ~/.local/bin/experienced-llms config --llm 'cat /tmp/mock.json' && \
     ~/.local/bin/experienced-llms log 'Isolated Docker test fact' --reason 'Hermetic container verification' --category defensive_heuristic && \
     echo '=== Testing Consolidator in Container ===' && \
-    ~/.local/bin/experienced-llms consolidate --prepare && \
-    echo '=== Checking Master Experience in Container ===' && \
-    ~/.local/bin/experienced-llms show && \
+    ~/.local/bin/experienced-llms consolidate && \
+    echo '=== Checking Status & Doctor in Container ===' && \
+    ~/.local/bin/experienced-llms status && \
+    ~/.local/bin/experienced-llms doctor && \
     echo '===================================================' && \
     echo '[SUCCESS] All isolated Docker container checks passed!' && \
     echo '==================================================='\

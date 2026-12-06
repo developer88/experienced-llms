@@ -16,7 +16,7 @@ name = "experienced-llms"
 path = "src/main.rs"
 
 [dependencies]
-rusqlite = { version = "0.31", features = ["bundled", "backup"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 clap = { version = "4.5", features = ["derive"] }

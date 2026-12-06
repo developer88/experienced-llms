@@ -91,7 +91,11 @@ impl LLMClient for ExternalCommandLLMClient {
             })?;
 
         if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(full_input.as_bytes())?;
+            if let Err(e) = stdin.write_all(full_input.as_bytes()) {
+                if e.kind() != std::io::ErrorKind::BrokenPipe {
+                    return Err(e.into());
+                }
+            }
         }
 
         let stdout_handle = child.stdout.take().map(|mut out| {
