@@ -349,6 +349,119 @@ fi
 
 echo "[✔] Step 9 PASSED: Removed commands verified and consolidate self-healing confirmed."
 
+# ------------------------------------------------------------------------------
+# Step 10: Config --show, Invalid Category Rejection, and Doctor Diagnostics
+# ------------------------------------------------------------------------------
+echo ""
+echo "--- [Step 10] Verifying 'config --show', invalid '--category', and 'doctor' ---"
+
+CONFIG_SHOW_OUT="$("${BIN}" config --show)"
+if ! echo "${CONFIG_SHOW_OUT}" | grep -q "Max Experience Words:"; then
+    echo "[-] FAILED: config --show did not display Max Experience Words"
+    exit 1
+fi
+
+set +e
+INVALID_CAT_OUT="$("${BIN}" log "Should be rejected" --category bogus_category 2>&1)"
+INVALID_CAT_EXIT=$?
+set -e
+
+if [ "${INVALID_CAT_EXIT}" -eq 0 ]; then
+    echo "[-] FAILED: log should reject invalid --category!"
+    exit 1
+fi
+if ! echo "${INVALID_CAT_OUT}" | grep -qi "Invalid --category"; then
+    echo "[-] FAILED: Unexpected error for invalid --category: ${INVALID_CAT_OUT}"
+    exit 1
+fi
+
+DOCTOR_OUT="$("${BIN}" doctor)"
+if ! echo "${DOCTOR_OUT}" | grep -q "Status: HEALTHY"; then
+    echo "[-] FAILED: doctor did not report Status: HEALTHY"
+    echo "${DOCTOR_OUT}"
+    exit 1
+fi
+
+echo "[✔] Step 10 PASSED: config --show, invalid --category rejection, and doctor verified."
+
+# ------------------------------------------------------------------------------
+# Step 11: Fact Lifecycle Management (facts list/search/edit/verify/supersede/delete)
+# ------------------------------------------------------------------------------
+echo ""
+echo "--- [Step 11] Verifying 'facts' lifecycle commands ---"
+
+FACTS_LIST="$("${BIN}" facts list)"
+if ! echo "${FACTS_LIST}" | grep -q "Always run cargo test in WSL"; then
+    echo "[-] FAILED: facts list missing expected fact"
+    exit 1
+fi
+
+FACTS_JSON="$("${BIN}" facts list --json)"
+if ! echo "${FACTS_JSON}" | python3 -c "import sys, json; data = json.load(sys.stdin); assert isinstance(data, list) and len(data) >= 3"; then
+    echo "[-] FAILED: facts list --json did not return valid JSON array"
+    exit 1
+fi
+
+FACTS_SEARCH="$("${BIN}" facts search "WSL")"
+if ! echo "${FACTS_SEARCH}" | grep -q "Always run cargo test in WSL"; then
+    echo "[-] FAILED: facts search did not find expected fact"
+    exit 1
+fi
+
+"${BIN}" facts edit 2 --statement "Always run cargo test in WSL2" --reason "Updated WSL2 requirement" > /dev/null
+"${BIN}" facts verify 2 > /dev/null
+"${BIN}" facts supersede 1 2 > /dev/null
+
+FACTS_ALL="$("${BIN}" facts list --status all)"
+if ! echo "${FACTS_ALL}" | grep -q "\[user_verified\].*Always run cargo test in WSL2"; then
+    echo "[-] FAILED: facts edit/verify did not update fact #2 to user_verified"
+    echo "${FACTS_ALL}"
+    exit 1
+fi
+if ! echo "${FACTS_ALL}" | grep -q "#1 \[superseded\]"; then
+    echo "[-] FAILED: facts supersede did not mark fact #1 as superseded"
+    echo "${FACTS_ALL}"
+    exit 1
+fi
+
+"${BIN}" facts delete 1 --archive > /dev/null
+FACTS_ARCHIVED="$("${BIN}" facts list --status archived)"
+if ! echo "${FACTS_ARCHIVED}" | grep -q "#1 \[archived\]"; then
+    echo "[-] FAILED: facts delete --archive did not archive fact #1"
+    echo "${FACTS_ARCHIVED}"
+    exit 1
+fi
+
+"${BIN}" facts delete 1 > /dev/null
+FACTS_AFTER_DEL="$("${BIN}" facts list --status all)"
+if echo "${FACTS_AFTER_DEL}" | grep -q "^#1 "; then
+    echo "[-] FAILED: facts delete did not permanently remove fact #1"
+    exit 1
+fi
+
+echo "[✔] Step 11 PASSED: facts list, search, edit, verify, supersede, archive, and delete verified."
+
+# ------------------------------------------------------------------------------
+# Step 12: Smart Markdown-Preserving Truncation (render --max-words)
+# ------------------------------------------------------------------------------
+echo ""
+echo "--- [Step 12] Verifying smart markdown truncation with 'render --max-words' ---"
+
+"${BIN}" render --max-words 8 > /dev/null
+TRUNCATED_MD="$(cat "${EXPERIENCED_LLMS_HOME}/EXPERIENCE.md")"
+TRUNC_WORDS=$(echo "${TRUNCATED_MD}" | wc -w)
+if [ "${TRUNC_WORDS}" -gt 12 ]; then
+    echo "[-] FAILED: render --max-words 8 produced too many words (${TRUNC_WORDS})"
+    echo "${TRUNCATED_MD}"
+    exit 1
+fi
+if ! echo "${TRUNCATED_MD}" | grep -q "# Master AI Experience"; then
+    echo "[-] FAILED: truncated EXPERIENCE.md missing header"
+    exit 1
+fi
+
+echo "[✔] Step 12 PASSED: Smart markdown-preserving truncation verified."
+
 echo ""
 echo "================================================================="
 echo "[SUCCESS] All Manual Acceptance checks passed with flying colors!"
