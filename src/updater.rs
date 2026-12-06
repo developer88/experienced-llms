@@ -403,17 +403,26 @@ pub fn run_self_update(
         current_exe.display()
     );
 
-    println!("[+] Applying post-update migrations and synchronizing assets...");
-    let conn = crate::db::get_connection(None)?;
-    crate::db::run_migrations(&conn)?;
-    crate::config::ensure_template_with_prompt(&crate::config::get_experienced_home(), auto_yes)?;
-    crate::integrations::ensure_skill_with_prompt(None, auto_yes)?;
-    crate::config::ensure_llm_cmd_with_prompt(auto_yes, None)?;
-    let (count, _) = crate::renderer::rebuild_master_experience(None, None)?;
-    println!(
-        "[✓] Re-rendered active experience ({} active facts).",
-        count
-    );
+    println!("[+] Applying post-update migrations and synchronizing assets via updated binary...");
+    let mut init_cmd = std::process::Command::new(&current_exe);
+    init_cmd.arg("init");
+    if auto_yes {
+        init_cmd.arg("--yes");
+    }
+    let init_status = init_cmd.status().map_err(|e| {
+        format!(
+            "Failed to invoke updated binary '{}' for post-update initialization: {}",
+            current_exe.display(),
+            e
+        )
+    })?;
+    if !init_status.success() {
+        return Err(format!(
+            "Post-update initialization failed with exit code {:?}",
+            init_status.code()
+        )
+        .into());
+    }
     println!("==========================================================");
     println!("  [✔] Experienced LLMs updated successfully to {}!", remote);
     println!("==========================================================");

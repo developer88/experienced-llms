@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.1] - 2026-12-06
+
+### Fixed
+- **Post-Update Asset & Skill Synchronization (`experienced-llms update`)**: `run_self_update` now spawns the newly replaced executable (`init [--yes]`) for post-update database migrations, template updates, and `SKILL.md` synchronization instead of running them in-process from the old binary's embedded assets.
+
+---
+
 ## [1.2.0] - 2026-12-06
 
 ### Added
