@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.0] - 2026-12-06
+
+### Added
+- **Diagnostic Command (`experienced-llms doctor`)**: Runs 8 health checks covering the home directory, `EXPERIENCE.md` readability/word count, `template.md` validity (`{max_words}`), `config.json` syntax and permissions, SQLite integrity & migrations, configured LLM CLI executable lookup, consolidation lock state, and agent skill sync.
+- **Fact Lifecycle CLI (`experienced-llms facts`)**: New subcommand group (`list`, `search`, `edit`, `verify`, `supersede`, `delete`) with `--status`, `--category`, `--scope`, `--json`, and `--archive` options for inspecting, promoting (`user_verified`), superseding, archiving, and deleting stored facts.
+- **Smart Markdown-Preserving Truncation**: `EXPERIENCE.md` rendering truncates cleanly at markdown boundaries when enforcing `--max-words`.
+- **Local CI Quality & Security Gates**: Added `clippy.toml`, `rustfmt.toml`, `AGENTS.md`, and updated `scripts/run_all_tests.sh` and `Dockerfile.test` with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo audit` checks.
+
+### Security
+- **Prompt Injection Defense for Consolidation**: Added input hygiene checks at `log` time, structured untrusted-JSON framing in consolidation prompts, and post-consolidation validation blocking injection payloads and ID tampering.
+- **Config Secret & Permission Hardening**: Never persists environment-variable API keys into `config.json` on save and enforces `0600` file permissions on Unix.
+- **Consolidation Transaction Safety & Atomic Locking**: Hardened interday consolidation and lock handling against partial mutations or concurrent corruption.
+- **Updater & Installer Hardening**: Hardened `src/updater.rs`, `install.sh`, and `install.ps1`.
+- **Dependency Security Updates**: Updated `rusqlite` (`0.43` / `libsqlite3-sys` `0.40.0`), `rustls-webpki` (`0.103.17`), `url` (`2.5.9`), and `webpki-roots` (`1.0.12`) to resolve all `cargo audit` advisories.
+
+### Changed & Fixed
+- **Strict `--category` Validation**: `experienced-llms log` now fails with an explicit error listing valid categories instead of silently falling back.
+- **`config --show` Fix**: Fixed tautology in `src/cli.rs`.
+- **Renderer Fixes & Cleanup**: Propagates `fs::write` errors, tightens timestamp regexes, caches regexes with `OnceLock`, and reconciles the 4-vs-5 section taxonomy across config, renderer, `SKILL.md`, and `docs/consolidation_algorithm.md`.
+- **LLM Stdin Pipe Fix**: Ignored `ErrorKind::BrokenPipe` when piping stdin to an external LLM child process that exits before draining stdin.
+- **Dead Code & Documentation Cleanup**: Removed unused LLM client code and obsolete model definitions, and fixed stale CLI references in `docs/ARCHITECTURE.md`, `README.md`, and `scripts/pipeline.sh`.
+
+---
+
 ## [1.1.0] - 2026-12-04
 
 ### Security

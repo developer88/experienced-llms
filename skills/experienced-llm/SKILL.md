@@ -1,7 +1,7 @@
 ---
 name: experienced-llm
 description: Learns from user interactions and corrections, improving agent behavior on every run. Load to read ~/.experienced-llms/EXPERIENCE.md and log lessons.
-version: 1.1.0
+version: 1.2.0
 author: developer88
 repository: https://github.com/developer88/experienced-llms
 license: MIT

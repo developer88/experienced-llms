@@ -1498,7 +1498,7 @@ fn test_skill_packaging_and_compliance() {
     let ver_caps = ver_re
         .captures(frontmatter)
         .expect("Missing 'version' in YAML frontmatter");
-    assert_eq!(ver_caps[1].trim(), "1.1.0");
+    assert_eq!(ver_caps[1].trim(), "1.2.0");
 
     // 4. Author
     let author_re = regex::Regex::new(r"(?m)^author:\s*(.+)$").unwrap();
