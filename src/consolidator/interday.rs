@@ -347,7 +347,7 @@ impl InterdayConsolidator {
 
         let now_str = target_date
             .map(|s| s.to_string())
-            .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+            .unwrap_or_else(|| crate::time_util::today_utc().format_ymd());
 
         let pending_ids: Vec<i64> = pending_facts.iter().filter_map(|f| f.id).collect();
 
@@ -559,7 +559,7 @@ impl InterdayConsolidator {
 
         // 4. Record audit in consolidations table
         let facts_superseded = payload.superseded_fact_ids.len() + payload.superseded_facts.len();
-        let now_str = chrono::Local::now().to_rfc3339();
+        let now_str = crate::time_util::now_rfc3339_utc();
         tx.execute(
             "INSERT INTO consolidations (consolidated_at, engine_type, facts_processed, facts_superseded, summary_of_changes) VALUES (?, ?, ?, ?, ?)",
             rusqlite::params![
@@ -622,7 +622,11 @@ impl InterdayConsolidator {
         // If master experience does not exist on disk, self-heal by rebuilding from active facts
         let master_path = self.master_experience_file();
         if !master_path.exists() {
-            let _ = renderer::rebuild_master_experience(db_path, max_words);
+            if let Some(ref home) = self.home_dir {
+                let _ = renderer::rebuild_master_experience_in(home, db_path, max_words);
+            } else {
+                let _ = renderer::rebuild_master_experience(db_path, max_words);
+            }
         }
 
         // Auto-archive stale (>90d) low-confidence or unconsolidated active facts while preserving user_verified rules
@@ -635,7 +639,11 @@ impl InterdayConsolidator {
             Some(s) => s,
             None => {
                 if !master_path.exists() {
-                    let _ = renderer::rebuild_master_experience(db_path, max_words)?;
+                    if let Some(ref home) = self.home_dir {
+                        let _ = renderer::rebuild_master_experience_in(home, db_path, max_words)?;
+                    } else {
+                        let _ = renderer::rebuild_master_experience(db_path, max_words)?;
+                    }
                     return Ok((
                         master_path,
                         "Rebuilt missing master experience from active facts.".to_string(),

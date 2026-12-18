@@ -317,7 +317,8 @@ pub fn normalize_rule_key(statement: &str) -> String {
         .to_string()
 }
 
-/// Find an existing live (`active` or `user_verified`) fact matching `(category, scope, normalized rule_statement)`.
+/// Find an existing live (`active` or `user_verified`) fact matching `(category, normalized rule_statement)`
+/// in the given `scope` (or in `global` when `scope != "global"`).
 pub fn find_duplicate_active_fact(
     conn: &Connection,
     category: FactCategory,
@@ -331,8 +332,8 @@ pub fn find_duplicate_active_fact(
          FROM memory_facts \
          WHERE status IN ('active', 'user_verified') \
            AND category = ?1 \
-           AND scope = ?2 \
-         ORDER BY id ASC;",
+           AND (scope = ?2 OR scope = 'global') \
+         ORDER BY CASE WHEN scope = ?2 THEN 0 ELSE 1 END, id ASC;",
     )?;
     let rows = stmt.query_map(params![category.as_str(), scope], row_to_fact)?;
     for r in rows {
@@ -467,4 +468,36 @@ fn row_to_fact(row: &rusqlite::Row) -> Result<MemoryFact> {
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::FactStatus;
+
+    #[test]
+    fn test_normalize_rule_key_and_cross_scope_dedup() {
+        assert_eq!(
+            normalize_rule_key("  Always   check .env.  "),
+            "always check .env"
+        );
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let mut f = MemoryFact::new(
+            FactCategory::DefensiveHeuristic,
+            "Always verify .env is in .gitignore before commit",
+        );
+        f.scope = "global".to_string();
+        f.status = FactStatus::Active;
+        insert_fact(&conn, &f).unwrap();
+
+        let dup = find_duplicate_active_fact(
+            &conn,
+            FactCategory::DefensiveHeuristic,
+            "security",
+            "Always verify .env  is in .gitignore before commit.",
+        )
+        .unwrap();
+        assert!(dup.is_some());
+    }
 }

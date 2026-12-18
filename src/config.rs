@@ -177,9 +177,23 @@ pub fn load_config_from_disk() -> Config {
     let mut config = Config::default();
     let config_path = get_config_file();
     if config_path.exists() {
-        if let Ok(content) = fs::read_to_string(&config_path) {
-            if let Ok(saved) = serde_json::from_str::<Config>(&content) {
-                config = saved;
+        match fs::read_to_string(&config_path) {
+            Ok(content) => match serde_json::from_str::<Config>(&content) {
+                Ok(saved) => config = saved,
+                Err(err) => {
+                    eprintln!(
+                        "[!] Warning: Failed to parse {} ({}). Falling back to defaults.",
+                        config_path.display(),
+                        err
+                    );
+                }
+            },
+            Err(err) => {
+                eprintln!(
+                    "[!] Warning: Failed to read {} ({}). Falling back to defaults.",
+                    config_path.display(),
+                    err
+                );
             }
         }
     }
@@ -431,4 +445,22 @@ pub fn ensure_directories_in(home: &Path) -> std::io::Result<()> {
         let _ = fs::write(master_exp, STARTER_EXPERIENCE_TEMPLATE);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_find_legacy_config_keys_detects_unknown_fields() {
+        let path = std::env::temp_dir().join(format!("exp_cfg_unit_{}.json", std::process::id()));
+        fs::write(
+            &path,
+            r#"{"max_experience_words":1200,"auto_consolidate":true,"gemini_api_key":"","provider":"gemini"}"#,
+        )
+        .unwrap();
+        let legacy = find_legacy_config_keys(&path);
+        assert_eq!(legacy, vec!["gemini_api_key", "provider"]);
+        let _ = fs::remove_file(&path);
+    }
 }

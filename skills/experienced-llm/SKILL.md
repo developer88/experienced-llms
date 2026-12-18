@@ -127,6 +127,13 @@ When installing `SKILL.md` into a specific coding agent, use its official global
 > - **Windows:** `%USERPROFILE%\...` (e.g. `C:\Users\<user>\...`, using `\`, which PowerShell also accepts as `~/...`).
 > - **WSL:** Has its own `$HOME` (`/home/<user>/...`) separate from Windows (`%USERPROFILE%`, mounted at `/mnt/c/Users/<user>/...`). Install the skill inside the environment where the agent runs, or symlink the Windows and WSL directories (including `~/.experienced-llms`) if you want them shared.
 
+### Scoped Context & Trigger Tips:
+- To save session-start tokens on large rulebooks, fetch only `global` + project rules with:
+  ```bash
+  experienced-llms render --scope <workspace_or_project> --stdout
+  ```
+- Because agents sometimes forget to call `experienced-llms log` organically, agents that support hooks/extensions (Claude Code, Pi, Copilot) can trigger a lightweight reminder after user corrections or at session end to capture durable lessons.
+
 ### Auto-Consolidation Error Protocol:
 If `experienced-llms log` or `experienced-llms consolidate` fails with an error (e.g. `Auto-consolidation failed: No LLM CLI command is configured` or external command execution error):
 1. **Do NOT ignore the failure.** Auto-consolidation intentionally fails hard to ensure rules are never silently left unconsolidated across days.

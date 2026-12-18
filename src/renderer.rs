@@ -347,12 +347,25 @@ fn render_prioritized_experience_markdown(facts: &[MemoryFact], limit: usize) ->
     clean_markdown_experience(&out.join("\n"))
 }
 
-/// Query active facts from SQLite and rebuild the master EXPERIENCE.md file.
-pub fn rebuild_master_experience(
+/// Render active facts filtered to `scope` (plus `global` facts) without modifying EXPERIENCE.md.
+pub fn render_scoped_experience(
+    db_path: Option<&Path>,
+    scope: &str,
+    max_words: Option<usize>,
+) -> Result<(usize, String), rusqlite::Error> {
+    let conn = db::get_connection(db_path)?;
+    let scoped_facts = db::get_active_facts(&conn, Some(scope))?;
+    let rendered_md = render_active_experience_markdown(&scoped_facts, max_words);
+    Ok((scoped_facts.len(), rendered_md))
+}
+
+/// Query active facts from SQLite and rebuild `EXPERIENCE.md` inside `home_dir`.
+pub fn rebuild_master_experience_in(
+    home_dir: &Path,
     db_path: Option<&Path>,
     max_words: Option<usize>,
 ) -> Result<(usize, String), rusqlite::Error> {
-    config::ensure_directories().map_err(|e| {
+    config::ensure_directories_in(home_dir).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
     })?;
 
@@ -360,12 +373,9 @@ pub fn rebuild_master_experience(
     let active_facts = db::get_active_facts(&conn, None)?;
     let rendered_md = render_active_experience_markdown(&active_facts, max_words);
 
-    let master_file = config::get_master_experience_file();
+    let master_file = home_dir.join("EXPERIENCE.md");
     let tmp_name = format!(".EXPERIENCE.md.tmp.{}", std::process::id());
-    let tmp_path = master_file
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(tmp_name);
+    let tmp_path = home_dir.join(tmp_name);
     if let Err(e) = fs::write(&tmp_path, &rendered_md) {
         let _ = fs::remove_file(&tmp_path);
         return Err(rusqlite::Error::FromSqlConversionFailure(
@@ -384,4 +394,42 @@ pub fn rebuild_master_experience(
     }
 
     Ok((active_facts.len(), rendered_md))
+}
+
+/// Query active facts from SQLite and rebuild the master EXPERIENCE.md file.
+pub fn rebuild_master_experience(
+    db_path: Option<&Path>,
+    max_words: Option<usize>,
+) -> Result<(usize, String), rusqlite::Error> {
+    let home = config::get_experienced_home();
+    rebuild_master_experience_in(&home, db_path, max_words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::FactCategory;
+
+    #[test]
+    fn test_rebuild_master_experience_in_respects_home_dir_and_is_atomic() {
+        let dir = std::env::temp_dir().join(format!("exp_renderer_unit_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("memory.db");
+        let conn = db::init_db(Some(&db_path)).unwrap();
+        let fact = MemoryFact::new(FactCategory::UserPreference, "Run npm in WSL");
+        db::insert_fact(&conn, &fact).unwrap();
+        drop(conn);
+
+        let (count, md) = rebuild_master_experience_in(&dir, Some(&db_path), Some(200)).unwrap();
+        assert_eq!(count, 1);
+        assert!(md.contains("Run npm in WSL"));
+        assert!(dir.join("EXPERIENCE.md").exists());
+        let leftover_tmp = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().contains(".tmp."));
+        assert!(!leftover_tmp, "temp file must be renamed away");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

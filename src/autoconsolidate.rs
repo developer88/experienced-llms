@@ -1,4 +1,3 @@
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -7,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::config;
 use crate::db;
 use crate::llm_client;
+use crate::time_util::{self, SimpleDate};
 
 pub const LOCK_EXPIRATION_SECS: i64 = 20 * 60; // 20 minutes
 
@@ -33,16 +33,15 @@ impl ConsolidationLock {
         let lock_path = home_dir.join("consolidation.lock");
 
         for _attempt in 0..3 {
-            let now_unix = Utc::now().timestamp();
+            let now_unix = time_util::now_unix_secs();
             match OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&lock_path)
             {
                 Ok(mut file) => {
-                    let now = Local::now();
                     let meta = LockMetadata {
-                        locked_at: now.to_rfc3339(),
+                        locked_at: time_util::format_rfc3339_utc(now_unix),
                         expires_at_unix: now_unix + LOCK_EXPIRATION_SECS,
                         pid: std::process::id(),
                     };
@@ -119,7 +118,7 @@ pub fn get_lock_status(home_dir: &Path) -> Option<LockMetadata> {
     }
     if let Ok(content) = fs::read_to_string(&lock_path) {
         if let Ok(meta) = serde_json::from_str::<LockMetadata>(&content) {
-            let now_unix = Utc::now().timestamp();
+            let now_unix = time_util::now_unix_secs();
             if now_unix < meta.expires_at_unix {
                 return Some(meta);
             }
@@ -128,33 +127,15 @@ pub fn get_lock_status(home_dir: &Path) -> Option<LockMetadata> {
     None
 }
 
-/// Parses a date string from the `consolidations` table into a NaiveDate.
-pub fn parse_consolidation_date(raw: &str) -> Option<NaiveDate> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    // 1. Try RFC3339 format (e.g. 2026-10-26T21:55:00+01:00)
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Some(dt.with_timezone(&Local).date_naive());
-    }
-    // 2. Try SQLite default CURRENT_TIMESTAMP format (YYYY-MM-DD HH:MM:SS)
-    if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
-        return Some(ndt.date());
-    }
-    // 3. Fallback to 10-character date prefix (YYYY-MM-DD)
-    if trimmed.len() >= 10 {
-        if let Ok(date) = NaiveDate::parse_from_str(&trimmed[..10], "%Y-%m-%d") {
-            return Some(date);
-        }
-    }
-    None
+/// Parses a date string from the `consolidations` table into a SimpleDate.
+pub fn parse_consolidation_date(raw: &str) -> Option<SimpleDate> {
+    SimpleDate::parse_prefix(raw)
 }
 
 /// Queries the SQLite database for the date of the most recent consolidation.
 pub fn get_last_consolidation_date(
     conn: &rusqlite::Connection,
-) -> Result<Option<NaiveDate>, rusqlite::Error> {
+) -> Result<Option<SimpleDate>, rusqlite::Error> {
     let mut stmt =
         conn.prepare("SELECT consolidated_at FROM consolidations ORDER BY id DESC LIMIT 1;")?;
     let mut rows = stmt.query([])?;
@@ -168,7 +149,7 @@ pub fn get_last_consolidation_date(
 /// Returns true if consolidation is needed (last consolidation was on a previous day or never).
 pub fn should_autoconsolidate(
     conn: &rusqlite::Connection,
-    current_date: NaiveDate,
+    current_date: SimpleDate,
 ) -> Result<bool, rusqlite::Error> {
     match get_last_consolidation_date(conn)? {
         Some(last_date) => Ok(last_date < current_date),
@@ -202,7 +183,7 @@ pub fn check_and_run_autoconsolidation(
     }
 
     let conn = db::get_connection(Some(&db_path))?;
-    let today = Local::now().date_naive();
+    let today = time_util::today_utc();
 
     if !should_autoconsolidate(&conn, today)? {
         return Ok(false);

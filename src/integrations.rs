@@ -29,7 +29,7 @@ pub fn backup_file(path: &Path) -> io::Result<PathBuf> {
 pub fn backup_file_in(path: &Path, backups_dir: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(backups_dir)?;
 
-    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S_%3f");
+    let timestamp = crate::time_util::backup_timestamp_utc();
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let prefix = format!("{}.bak_", file_name);
     let mut backup_path = backups_dir.join(format!("{}{}", prefix, timestamp));
@@ -40,16 +40,17 @@ pub fn backup_file_in(path: &Path, backups_dir: &Path) -> io::Result<PathBuf> {
     }
 
     fs::copy(path, &backup_path)?;
-    prune_backups(backups_dir, &prefix, MAX_BACKUPS_PER_FILE);
+    prune_backups(backups_dir, &prefix, MAX_BACKUPS_PER_FILE, &backup_path);
     Ok(backup_path)
 }
 
-fn prune_backups(backups_dir: &Path, prefix: &str, keep: usize) {
+fn prune_backups(backups_dir: &Path, prefix: &str, keep: usize, newly_created: &Path) {
     let mut matches: Vec<PathBuf> = match fs::read_dir(backups_dir) {
         Ok(entries) => entries
             .filter_map(|e| e.ok().map(|entry| entry.path()))
             .filter(|p| {
                 p.is_file()
+                    && p != newly_created
                     && p.file_name()
                         .and_then(|n| n.to_str())
                         .map(|name| name.starts_with(prefix))
@@ -58,11 +59,12 @@ fn prune_backups(backups_dir: &Path, prefix: &str, keep: usize) {
             .collect(),
         Err(_) => return,
     };
-    if matches.len() <= keep {
+    let max_older = keep.saturating_sub(1);
+    if matches.len() <= max_older {
         return;
     }
     matches.sort();
-    let remove_count = matches.len() - keep;
+    let remove_count = matches.len() - max_older;
     for old in matches.into_iter().take(remove_count) {
         let _ = fs::remove_file(old);
     }

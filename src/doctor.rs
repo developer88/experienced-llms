@@ -400,7 +400,7 @@ pub fn run_doctor_checks(home_dir_opt: Option<&Path>, db_path_opt: Option<&Path>
             message: "No active lock".to_string(),
         });
     } else {
-        let now_unix = chrono::Utc::now().timestamp();
+        let now_unix = crate::time_util::now_unix_secs();
         match fs::read_to_string(&lock_path)
             .ok()
             .and_then(|s| serde_json::from_str::<LockMetadata>(&s).ok())
@@ -460,50 +460,90 @@ pub fn run_doctor_checks(home_dir_opt: Option<&Path>, db_path_opt: Option<&Path>
         }
     }
 
-    // 6. Agent Skill Sync
-    let skill_dir =
+    // 6. Agent Skill Sync & Backup Hygiene (check configured/default dir + all detected agent dirs)
+    let primary_skill_dir =
         config::get_configured_skill_dir().unwrap_or_else(integrations::get_default_skill_dir);
-    let skill_file = skill_dir.join("SKILL.md");
-    match fs::read_to_string(&skill_file) {
-        Ok(existing) => {
-            if existing.trim() == integrations::EMBEDDED_SKILL_MD.trim() {
-                checks.push(DoctorCheck {
-                    name: "Agent Skill Sync",
-                    severity: CheckSeverity::Ok,
-                    message: format!("Up to date: {}", skill_file.display()),
-                });
-            } else {
-                checks.push(DoctorCheck {
-                    name: "Agent Skill Sync",
-                    severity: CheckSeverity::Warn,
-                    message: format!(
-                        "Out of sync with embedded skill at {} (run 'experienced-llms init --yes')",
-                        skill_file.display()
-                    ),
-                });
+    let mut skill_dirs_to_check = vec![primary_skill_dir.clone()];
+    // Only expand to all detected host agent dirs when running against default home (not an isolated test home)
+    if home_dir_opt.is_none() && std::env::var_os("EXPERIENCED_LLMS_HOME").is_none() {
+        for agent in integrations::detect_agent_skill_dirs() {
+            if !skill_dirs_to_check.contains(&agent.path) {
+                skill_dirs_to_check.push(agent.path);
             }
-        }
-        Err(_) => {
-            checks.push(DoctorCheck {
-                name: "Agent Skill Sync",
-                severity: CheckSeverity::Warn,
-                message: format!(
-                    "SKILL.md not found at {} (run 'experienced-llms init')",
-                    skill_file.display()
-                ),
-            });
         }
     }
 
-    let stale_backups = integrations::find_stale_skill_backups(&skill_dir);
-    if !stale_backups.is_empty() {
+    let mut out_of_sync_paths = Vec::new();
+    let mut missing_primary = false;
+    let mut stale_backup_dirs = Vec::new();
+
+    for dir in &skill_dirs_to_check {
+        let skill_file = dir.join("SKILL.md");
+        match fs::read_to_string(&skill_file) {
+            Ok(existing) => {
+                if existing.trim() != integrations::EMBEDDED_SKILL_MD.trim() {
+                    out_of_sync_paths.push(skill_file);
+                }
+            }
+            Err(_) => {
+                if dir == &primary_skill_dir {
+                    missing_primary = true;
+                }
+            }
+        }
+        let stale = integrations::find_stale_skill_backups(dir);
+        if !stale.is_empty() {
+            stale_backup_dirs.push((dir.clone(), stale.len()));
+        }
+    }
+
+    if missing_primary {
+        checks.push(DoctorCheck {
+            name: "Agent Skill Sync",
+            severity: CheckSeverity::Warn,
+            message: format!(
+                "SKILL.md not found at {} (run 'experienced-llms init')",
+                primary_skill_dir.join("SKILL.md").display()
+            ),
+        });
+    } else if !out_of_sync_paths.is_empty() {
+        let list = out_of_sync_paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        checks.push(DoctorCheck {
+            name: "Agent Skill Sync",
+            severity: CheckSeverity::Warn,
+            message: format!(
+                "Out of sync with embedded skill at {} (run 'experienced-llms init --yes')",
+                list
+            ),
+        });
+    } else {
+        checks.push(DoctorCheck {
+            name: "Agent Skill Sync",
+            severity: CheckSeverity::Ok,
+            message: format!(
+                "Up to date ({} dir(s) checked): {}",
+                skill_dirs_to_check.len(),
+                primary_skill_dir.join("SKILL.md").display()
+            ),
+        });
+    }
+
+    if !stale_backup_dirs.is_empty() {
+        let details = stale_backup_dirs
+            .iter()
+            .map(|(dir, count)| format!("{} ({} file(s))", dir.display(), count))
+            .collect::<Vec<_>>()
+            .join(", ");
         checks.push(DoctorCheck {
             name: "Skill Dir Backups",
             severity: CheckSeverity::Warn,
             message: format!(
-                "Found {} stale SKILL.md.bak_* file(s) inside {} (safe to delete or move to {})",
-                stale_backups.len(),
-                skill_dir.display(),
+                "Found stale SKILL.md.bak_* file(s) inside {} (safe to delete or move to {})",
+                details,
                 home.join("backups").display()
             ),
         });

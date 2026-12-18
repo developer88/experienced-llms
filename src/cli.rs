@@ -7,6 +7,7 @@ use crate::config;
 use crate::consolidator;
 use crate::db;
 use crate::doctor;
+use crate::facts_cmd;
 use crate::integrations;
 use crate::intraday;
 use crate::llm_client;
@@ -51,12 +52,20 @@ pub enum Commands {
         no_consolidate: bool,
     },
 
-    /// Rebuild clean EXPERIENCE.md directly from active SQLite facts
+    /// Rebuild clean EXPERIENCE.md directly from active SQLite facts (or print scoped rules)
     #[command(hide = true)]
     Render {
         /// Override maximum words ceiling for EXPERIENCE.md (default: 1200)
         #[arg(long = "max-words")]
         max_words: Option<usize>,
+
+        /// Filter output to a specific scope (plus 'global' facts)
+        #[arg(long = "scope")]
+        scope: Option<String>,
+
+        /// Print rendered Markdown to stdout instead of overwriting EXPERIENCE.md
+        #[arg(long = "stdout")]
+        stdout: bool,
     },
 
     /// Show active facts, last consolidation date, and engine status
@@ -266,8 +275,14 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             config::ensure_template_with_prompt(&config::get_experienced_home(), yes)?;
             if let Some(ref sd) = skill_dir {
                 let _ = config::save_configured_skill_dir(sd);
+                integrations::ensure_skill_with_prompt(Some(sd.as_path()), yes)?;
+            } else if yes && config::get_configured_skill_dir().is_none() {
+                for res in integrations::auto_detect_and_install_all(None) {
+                    println!("{}", res);
+                }
+            } else {
+                integrations::ensure_skill_with_prompt(None, yes)?;
             }
-            integrations::ensure_skill_with_prompt(skill_dir.as_deref(), yes)?;
             config::ensure_llm_cmd_with_prompt(yes, llm.as_deref())?;
             db::init_db(db_path.as_deref())?;
             let (count, _) = renderer::rebuild_master_experience(db_path.as_deref(), None)?;
@@ -424,14 +439,33 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        Commands::Render { max_words } => {
+        Commands::Render {
+            max_words,
+            scope,
+            stdout,
+        } => {
             let limit = max_words.or_else(|| Some(config::load_config().max_experience_words));
-            let (count, _) = renderer::rebuild_master_experience(None, limit)?;
-            println!(
-                "[✓] Rendered clean EXPERIENCE.md directly from active SQLite facts ({} active facts): {}",
-                count,
-                config::get_master_experience_file().display()
-            );
+            if let Some(ref sc) = scope {
+                let (_count, md) = renderer::render_scoped_experience(None, sc, limit)?;
+                if stdout {
+                    print!("{}", md);
+                } else {
+                    println!(
+                        "[i] Scoped view for '{}' (plus 'global'). Pass --stdout to emit Markdown without modifying EXPERIENCE.md:\n\n{}",
+                        sc, md
+                    );
+                }
+            } else if stdout {
+                let (_count, md) = renderer::rebuild_master_experience(None, limit)?;
+                print!("{}", md);
+            } else {
+                let (count, _) = renderer::rebuild_master_experience(None, limit)?;
+                println!(
+                    "[✓] Rendered clean EXPERIENCE.md directly from active SQLite facts ({} active facts): {}",
+                    count,
+                    config::get_master_experience_file().display()
+                );
+            }
         }
 
         Commands::Doctor => {
@@ -464,7 +498,7 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             if let Some(lock_meta) = autoconsolidate::get_lock_status(&home) {
-                let remaining = lock_meta.expires_at_unix - chrono::Utc::now().timestamp();
+                let remaining = lock_meta.expires_at_unix - crate::time_util::now_unix_secs();
                 println!(
                     "Consolidation Lock: Active (expires in {}s, PID: {})",
                     remaining.max(0),
@@ -477,9 +511,23 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                     let last_cons = autoconsolidate::get_last_consolidation_date(&conn)
                         .ok()
                         .flatten()
-                        .map(|d| d.format("%Y-%m-%d").to_string())
+                        .map(|d| d.format_ymd())
                         .unwrap_or_else(|| "Never".to_string());
                     println!("Last Consolidation: {}", last_cons);
+
+                    let pending_count = db::get_pending_facts(&conn, None)
+                        .map(|v| v.len())
+                        .unwrap_or(0);
+                    println!(
+                        "Pending Facts: {} (auto-consolidate: {}, min pending: {})",
+                        pending_count,
+                        if cfg.auto_consolidate {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        },
+                        cfg.min_pending_for_autoconsolidate
+                    );
 
                     let facts = db::get_active_facts(&conn, None).unwrap_or_default();
 
@@ -631,174 +679,7 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::Facts { action } => {
-            let conn = db::get_connection(None)?;
-            match action {
-                FactsAction::List {
-                    status,
-                    category,
-                    scope,
-                    json,
-                } => {
-                    if let Some(ref st) = status {
-                        let lower = st.trim().to_lowercase();
-                        if !matches!(
-                            lower.as_str(),
-                            "active" | "superseded" | "archived" | "user_verified" | "all"
-                        ) {
-                            eprintln!(
-                                "[-] Invalid status '{}'. Must be one of: active, superseded, archived, user_verified, all.",
-                                st
-                            );
-                            std::process::exit(1);
-                        }
-                    }
-                    if let Some(ref cat) = category {
-                        if FactCategory::from_str(cat).is_err() {
-                            eprintln!(
-                                "[-] Invalid category '{}'. Valid categories: defensive_heuristic, user_preference, technical_decision, mistake_correction, project_gotcha.",
-                                cat
-                            );
-                            std::process::exit(1);
-                        }
-                    }
-                    let facts = db::list_facts(
-                        &conn,
-                        status.as_deref(),
-                        category.as_deref(),
-                        scope.as_deref(),
-                    )?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&facts)?);
-                    } else if facts.is_empty() {
-                        println!("No matching facts found.");
-                    } else {
-                        for f in &facts {
-                            let id_str = f.id.map(|i| format!("#{}", i)).unwrap_or_default();
-                            println!(
-                                "{} [{}] [{}] ({}) (conf: {:.2}): {}",
-                                id_str,
-                                f.status.as_str(),
-                                f.category.as_str(),
-                                f.scope,
-                                f.confidence,
-                                f.rule_statement
-                            );
-                        }
-                    }
-                }
-
-                FactsAction::Search { query, json } => {
-                    let facts = db::search_facts(&conn, &query)?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&facts)?);
-                    } else if facts.is_empty() {
-                        println!("No facts matching '{}'.", query);
-                    } else {
-                        for f in &facts {
-                            let id_str = f.id.map(|i| format!("#{}", i)).unwrap_or_default();
-                            println!(
-                                "{} [{}] [{}] ({}): {}",
-                                id_str,
-                                f.status.as_str(),
-                                f.category.as_str(),
-                                f.scope,
-                                f.rule_statement
-                            );
-                        }
-                    }
-                }
-
-                FactsAction::Delete { id, archive } => {
-                    let affected = db::delete_fact(&conn, id, archive)?;
-                    if affected == 0 {
-                        eprintln!("[-] Fact #{} not found.", id);
-                        std::process::exit(1);
-                    }
-                    let _ = renderer::rebuild_master_experience(None, None)?;
-                    if archive {
-                        println!("[✓] Archived fact #{} and rebuilt EXPERIENCE.md.", id);
-                    } else {
-                        println!("[✓] Deleted fact #{} and rebuilt EXPERIENCE.md.", id);
-                    }
-                }
-
-                FactsAction::Edit {
-                    id,
-                    statement,
-                    category,
-                    scope,
-                    reason,
-                } => {
-                    let parsed_cat = match category {
-                        Some(ref c) => match FactCategory::from_str(c) {
-                            Ok(fc) => Some(fc),
-                            Err(e) => {
-                                eprintln!("[-] Invalid category: {}", e);
-                                std::process::exit(1);
-                            }
-                        },
-                        None => None,
-                    };
-                    if statement.is_none()
-                        && parsed_cat.is_none()
-                        && scope.is_none()
-                        && reason.is_none()
-                    {
-                        eprintln!(
-                            "[-] Provide at least one field to edit (--statement, --category, --scope, --reason)."
-                        );
-                        std::process::exit(1);
-                    }
-                    let affected = db::edit_fact(
-                        &conn,
-                        id,
-                        statement.as_deref(),
-                        parsed_cat,
-                        scope.as_deref(),
-                        reason.as_deref(),
-                    )?;
-                    if affected == 0 {
-                        eprintln!("[-] Fact #{} not found.", id);
-                        std::process::exit(1);
-                    }
-                    let _ = renderer::rebuild_master_experience(None, None)?;
-                    println!("[✓] Updated fact #{} and rebuilt EXPERIENCE.md.", id);
-                }
-
-                FactsAction::Verify { id } => {
-                    let affected = db::verify_fact(&conn, id)?;
-                    if affected == 0 {
-                        eprintln!("[-] Fact #{} not found.", id);
-                        std::process::exit(1);
-                    }
-                    let _ = renderer::rebuild_master_experience(None, None)?;
-                    println!(
-                        "[✓] Verified fact #{} (user_verified) and rebuilt EXPERIENCE.md.",
-                        id
-                    );
-                }
-
-                FactsAction::Supersede { old_id, new_id } => {
-                    if old_id == new_id {
-                        eprintln!("[-] old_id and new_id cannot be the same (#{}).", old_id);
-                        std::process::exit(1);
-                    }
-                    if db::get_fact_by_id(&conn, old_id)?.is_none() {
-                        eprintln!("[-] Fact #{} not found.", old_id);
-                        std::process::exit(1);
-                    }
-                    if db::get_fact_by_id(&conn, new_id)?.is_none() {
-                        eprintln!("[-] Replacement fact #{} not found.", new_id);
-                        std::process::exit(1);
-                    }
-                    db::supersede_fact(&conn, old_id, new_id)?;
-                    let _ = renderer::rebuild_master_experience(None, None)?;
-                    println!(
-                        "[✓] Marked fact #{} as superseded by #{} and rebuilt EXPERIENCE.md.",
-                        old_id, new_id
-                    );
-                }
-            }
+            facts_cmd::handle_facts_command(action)?;
         }
     }
 

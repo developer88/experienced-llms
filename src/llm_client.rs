@@ -39,6 +39,59 @@ impl ExternalCommandLLMClient {
     }
 }
 
+/// Splits a command line string into argv tokens respecting single/double quotes
+/// without invoking a shell (`sh -c` or `cmd /C`).
+pub fn parse_command_args(cmd: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut token_started = false;
+    let mut chars = cmd.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' if !in_double => {
+                in_single = !in_single;
+                token_started = true;
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+                token_started = true;
+            }
+            '\\' if !in_single && !cfg!(windows) => {
+                token_started = true;
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                } else {
+                    return Err("Trailing backslash in external LLM command.".to_string());
+                }
+            }
+            c if c.is_whitespace() && !in_single && !in_double => {
+                if token_started {
+                    args.push(std::mem::take(&mut current));
+                    token_started = false;
+                }
+            }
+            _ => {
+                current.push(c);
+                token_started = true;
+            }
+        }
+    }
+
+    if in_single || in_double {
+        return Err("Unclosed quote in external LLM command.".to_string());
+    }
+    if token_started {
+        args.push(current);
+    }
+    if args.is_empty() {
+        return Err("External LLM command string cannot be empty.".to_string());
+    }
+    Ok(args)
+}
+
 impl LLMClient for ExternalCommandLLMClient {
     fn generate(
         &self,
@@ -62,23 +115,11 @@ impl LLMClient for ExternalCommandLLMClient {
         }
         let full_input = prompt_parts.join("\n\n");
 
-        #[cfg(windows)]
-        let mut child = Command::new("cmd")
-            .args(["/C", &self.command_str])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                format!(
-                    "Failed to execute external LLM command '{}': {}",
-                    self.command_str, e
-                )
-            })?;
+        let argv = parse_command_args(&self.command_str)
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
 
-        #[cfg(not(windows))]
-        let mut child = Command::new("sh")
-            .args(["-c", &self.command_str])
+        let mut child = Command::new(&argv[0])
+            .args(&argv[1..])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -222,4 +263,31 @@ pub fn get_llm_client(
     }
 
     Err("No external LLM CLI command configured. Provide --llm '<command>' (e.g. --llm \"agy -p --disable-slash-commands --model gemini-helium-low\" or --llm \"ollama run mistral\") or configure it via 'experienced-llms config --llm \"<command>\"'.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_command_args;
+
+    #[test]
+    fn test_parse_command_args_quotes_and_spaces() {
+        let args = parse_command_args("agy -p --disable-slash-commands --model gemini-helium-low")
+            .unwrap();
+        assert_eq!(
+            args,
+            vec![
+                "agy",
+                "-p",
+                "--disable-slash-commands",
+                "--model",
+                "gemini-helium-low"
+            ]
+        );
+
+        let quoted = parse_command_args(r#""/path with spaces/my llm" --flag 'val 1'"#).unwrap();
+        assert_eq!(quoted, vec!["/path with spaces/my llm", "--flag", "val 1"]);
+
+        assert!(parse_command_args("   ").is_err());
+        assert!(parse_command_args(r#"agy --model "unclosed"#).is_err());
+    }
 }

@@ -1,10 +1,10 @@
-use chrono::Local;
 use rusqlite::Result;
 use std::path::Path;
 
 use crate::config;
 use crate::db;
 use crate::models::{FactCategory, FactStatus, MemoryFact};
+use crate::time_util;
 
 const MAX_RULE_STATEMENT_CHARS: usize = 500;
 const MAX_CONTEXT_REASON_CHARS: usize = 1000;
@@ -104,8 +104,7 @@ pub fn log_intraday(
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
     })?;
 
-    let now = Local::now();
-    let date_str = now.format("%Y-%m-%d").to_string();
+    let date_str = time_util::today_utc().format_ymd();
 
     let actual_session_id = session_id
         .map(|s| s.to_string())
