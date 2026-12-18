@@ -1,7 +1,5 @@
-#![allow(unused_imports)]
 use experienced_llms::config::Config;
 use experienced_llms::db;
-use experienced_llms::llm_client::LLMClient;
 use experienced_llms::models::{ConsolidationAudit, FactCategory, FactStatus, MemoryFact};
 use std::fs;
 use std::process::Command;

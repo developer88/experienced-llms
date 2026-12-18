@@ -452,6 +452,47 @@ fi
 
 echo "[✔] Step 12 PASSED: Smart markdown-preserving truncation verified."
 
+# ------------------------------------------------------------------------------
+# Step 13: Cost Controls, --force, Scoped Render, and 7-Agent Integrate Targets
+# ------------------------------------------------------------------------------
+echo ""
+echo "--- [Step 13] Verifying --no-consolidate, --auto-consolidate, --min-pending, --force, --scope, and 7-agent integrate ---"
+
+"${BIN}" config --auto-consolidate false --min-pending 3 --show | grep -q "Auto Consolidate:     false"
+"${BIN}" log "Scoped rust test rule" --scope rust --no-consolidate > /dev/null
+"${BIN}" log "Scoped rails test rule" --scope rails --no-consolidate > /dev/null
+
+SCOPED_OUT="$("${BIN}" render --scope rust --stdout)"
+if ! echo "${SCOPED_OUT}" | grep -q "Scoped rust test rule" || echo "${SCOPED_OUT}" | grep -q "Scoped rails test rule"; then
+    echo "[-] FAILED: render --scope rust --stdout did not filter scopes correctly"
+    echo "${SCOPED_OUT}"
+    exit 1
+fi
+
+# --force consolidates even when using a mock that references no deleted IDs
+MOCK_FORCE_SCRIPT="${ACCEPT_DIR}/mock_force_llm.sh"
+cat << 'EOF' > "${MOCK_FORCE_SCRIPT}"
+#!/usr/bin/env bash
+cat << 'JSON'
+{
+  "updated_experience_markdown": "# Master AI Experience\n\n## 1. User Directives & Preferences\n- Scoped rust test rule",
+  "processed_pending_ids": [],
+  "superseded_fact_ids": [],
+  "summary_of_changes": "Forced consolidation verified."
+}
+JSON
+EOF
+chmod +x "${MOCK_FORCE_SCRIPT}"
+"${BIN}" consolidate --force --llm "bash ${MOCK_FORCE_SCRIPT}" > /dev/null
+
+# Verify integrate supports all 7 targets in isolated HOME
+for agent_target in antigravity pi codex copilot claude cursor windsurf; do
+    "${BIN}" integrate --target "${agent_target}" > /dev/null
+done
+
+"${BIN}" config --auto-consolidate true --min-pending 1 > /dev/null
+echo "[✔] Step 13 PASSED: Cost controls, --force, scoped render, and all 7 agent integrate targets verified."
+
 echo ""
 echo "================================================================="
 echo "[SUCCESS] All Manual Acceptance checks passed with flying colors!"

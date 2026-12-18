@@ -405,6 +405,15 @@ pub fn ensure_skill_with_prompt(
     target_dir: Option<&Path>,
     auto_yes: bool,
 ) -> io::Result<Option<PathBuf>> {
+    ensure_skill_with_prompt_in(target_dir, auto_yes, None)
+}
+
+/// Same as `ensure_skill_with_prompt`, with an optional explicit backup directory (useful for hermetic tests).
+pub fn ensure_skill_with_prompt_in(
+    target_dir: Option<&Path>,
+    auto_yes: bool,
+    backups_dir: Option<&Path>,
+) -> io::Result<Option<PathBuf>> {
     let dest_dir = if let Some(p) = target_dir {
         Some(p.to_path_buf())
     } else if let Some(configured) = crate::config::get_configured_skill_dir() {
@@ -445,7 +454,10 @@ pub fn ensure_skill_with_prompt(
         }
 
         if prompt_overwrite_or_skip(&skill_file, auto_yes) {
-            let bak = backup_file(&skill_file)?;
+            let bak = match backups_dir {
+                Some(bd) => backup_file_in(&skill_file, bd)?,
+                None => backup_file(&skill_file)?,
+            };
             println!("[+] Backed up existing SKILL.md to: {}", bak.display());
             fs::write(&skill_file, EMBEDDED_SKILL_MD)?;
             println!("[+] Updated agent skill: {}", skill_file.display());

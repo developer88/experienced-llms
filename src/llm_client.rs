@@ -92,6 +92,75 @@ pub fn parse_command_args(cmd: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+/// Returns true if a resolved executable path requires `cmd.exe /C` on Windows.
+pub fn is_windows_batch_shim(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".cmd") || lower.ends_with(".bat")
+}
+
+#[cfg(windows)]
+fn resolve_windows_command_path(cmd: &str) -> Option<String> {
+    let output = Command::new("where.exe").arg(cmd).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|s| s.to_string())
+}
+
+fn spawn_external_command(argv: &[String]) -> std::io::Result<std::process::Child> {
+    #[cfg(windows)]
+    {
+        if is_windows_batch_shim(&argv[0]) {
+            return Command::new("cmd.exe")
+                .args(["/D", "/S", "/C"])
+                .args(argv)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn();
+        }
+    }
+
+    let first_attempt = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+
+    #[cfg(windows)]
+    {
+        if let Err(ref e) = first_attempt {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                if let Some(resolved) = resolve_windows_command_path(&argv[0]) {
+                    if is_windows_batch_shim(&resolved) {
+                        return Command::new("cmd.exe")
+                            .args(["/D", "/S", "/C", &resolved])
+                            .args(&argv[1..])
+                            .stdin(Stdio::piped())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::piped())
+                            .spawn();
+                    }
+                    return Command::new(&resolved)
+                        .args(&argv[1..])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn();
+                }
+            }
+        }
+    }
+
+    first_attempt
+}
+
 impl LLMClient for ExternalCommandLLMClient {
     fn generate(
         &self,
@@ -118,18 +187,12 @@ impl LLMClient for ExternalCommandLLMClient {
         let argv = parse_command_args(&self.command_str)
             .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
 
-        let mut child = Command::new(&argv[0])
-            .args(&argv[1..])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                format!(
-                    "Failed to execute external LLM command '{}': {}",
-                    self.command_str, e
-                )
-            })?;
+        let mut child = spawn_external_command(&argv).map_err(|e| {
+            format!(
+                "Failed to execute external LLM command '{}': {}",
+                self.command_str, e
+            )
+        })?;
 
         if let Some(mut stdin) = child.stdin.take() {
             if let Err(e) = stdin.write_all(full_input.as_bytes()) {
@@ -267,7 +330,16 @@ pub fn get_llm_client(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_command_args;
+    use super::{is_windows_batch_shim, parse_command_args};
+
+    #[test]
+    fn test_is_windows_batch_shim_detection() {
+        assert!(is_windows_batch_shim("claude.cmd"));
+        assert!(is_windows_batch_shim(r"C:\npm\codex.CMD"));
+        assert!(is_windows_batch_shim("wrapper.bat"));
+        assert!(!is_windows_batch_shim("agy.exe"));
+        assert!(!is_windows_batch_shim("ollama"));
+    }
 
     #[test]
     fn test_parse_command_args_quotes_and_spaces() {

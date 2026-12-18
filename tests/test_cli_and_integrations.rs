@@ -1,11 +1,7 @@
-#![allow(unused_imports)]
-use experienced_llms::config::Config;
 use experienced_llms::db;
-use experienced_llms::llm_client::LLMClient;
-use experienced_llms::models::{ConsolidationAudit, FactCategory, FactStatus, MemoryFact};
+use experienced_llms::models::{FactCategory, FactStatus, MemoryFact};
 use std::fs;
 use std::process::Command;
-use std::str::FromStr;
 use tempfile::tempdir;
 
 #[test]
@@ -220,20 +216,30 @@ fn test_agent_integrations_files() {
     let content = fs::read_to_string(&skill_path).unwrap();
     assert!(content.contains("name: experienced-llm"));
 
-    // 2. Automated backup on overwrite
+    // 2. Automated backup on overwrite (hermetic tempdir backup path)
+    let backups_dir = ws.join("backups");
     fs::write(&skill_path, "Custom user-modified skill content").unwrap();
-    let bak = experienced_llms::integrations::ensure_skill_with_prompt(Some(&ag_dir), true)
-        .expect("Failed to ensure skill");
+    let bak = experienced_llms::integrations::ensure_skill_with_prompt_in(
+        Some(&ag_dir),
+        true,
+        Some(&backups_dir),
+    )
+    .expect("Failed to ensure skill");
     assert!(bak.is_some(), "Backup path must be returned on overwrite");
     let bak_path = bak.unwrap();
+    assert!(bak_path.starts_with(&backups_dir));
     assert!(bak_path.exists());
     let bak_content = fs::read_to_string(&bak_path).unwrap();
     assert_eq!(bak_content, "Custom user-modified skill content");
 
     // 3. Skip overwrite preserves custom content
     fs::write(&skill_path, "Second custom modification").unwrap();
-    let bak2 = experienced_llms::integrations::ensure_skill_with_prompt(Some(&ag_dir), false)
-        .expect("Failed to ensure skill");
+    let bak2 = experienced_llms::integrations::ensure_skill_with_prompt_in(
+        Some(&ag_dir),
+        false,
+        Some(&backups_dir),
+    )
+    .expect("Failed to ensure skill");
     assert!(bak2.is_none(), "Backup must not be created when skipping");
     assert_eq!(
         fs::read_to_string(&skill_path).unwrap(),
@@ -959,5 +965,54 @@ fn test_config_show_warns_on_legacy_keys() {
         stdout.contains("Legacy unused config keys detected: gemini_model, ollama_base_url"),
         "expected legacy key warning, got:\n{}",
         stdout
+    );
+}
+
+#[test]
+fn test_render_scoped_stdout_filters_and_preserves_master() {
+    let dir = tempdir().expect("Failed to create tempdir");
+    let exe = env!("CARGO_BIN_EXE_experienced-llms");
+
+    let init = Command::new(exe)
+        .args(["init", "--yes", "--skill-dir"])
+        .arg(dir.path().join("skill"))
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("init");
+    assert!(init.status.success());
+
+    for (rule, scope) in [
+        ("Global security rule", "global"),
+        ("Rust WSL rule", "rust"),
+        ("Rails root route rule", "rails"),
+    ] {
+        let out = Command::new(exe)
+            .args(["log", rule, "--scope", scope, "--no-consolidate"])
+            .env("EXPERIENCED_LLMS_HOME", dir.path())
+            .output()
+            .expect("log");
+        assert!(out.status.success());
+    }
+
+    let master_before = fs::read_to_string(dir.path().join("EXPERIENCE.md")).unwrap();
+    let scoped = Command::new(exe)
+        .args(["render", "--scope", "rust", "--stdout"])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("render --scope rust --stdout");
+    assert!(
+        scoped.status.success(),
+        "render --scope failed: {}",
+        String::from_utf8_lossy(&scoped.stderr)
+    );
+    let out = String::from_utf8_lossy(&scoped.stdout);
+    assert!(out.contains("Global security rule"));
+    assert!(out.contains("Rust WSL rule"));
+    assert!(!out.contains("Rails root route rule"));
+
+    let master_after = fs::read_to_string(dir.path().join("EXPERIENCE.md")).unwrap();
+    assert_eq!(
+        master_before, master_after,
+        "--stdout must not overwrite EXPERIENCE.md"
     );
 }

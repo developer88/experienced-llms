@@ -404,7 +404,8 @@ pub fn ensure_template_with_prompt(
         }
 
         if crate::integrations::prompt_overwrite_or_skip(&template_file, auto_yes) {
-            let bak = crate::integrations::backup_file(&template_file)?;
+            let backups_dir = home.join("backups");
+            let bak = crate::integrations::backup_file_in(&template_file, &backups_dir)?;
             println!("[+] Backed up existing template.md to: {}", bak.display());
             fs::write(&template_file, DEFAULT_CONSOLIDATION_TEMPLATE)?;
             println!("[+] Updated template.md to default version.");
