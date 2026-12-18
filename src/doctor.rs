@@ -299,11 +299,51 @@ pub fn run_doctor_checks(home_dir_opt: Option<&Path>, db_path_opt: Option<&Path>
                     message: "Configured external_llm_cmd is empty".to_string(),
                 });
             } else if config::command_exists(base) || Path::new(base).exists() {
-                checks.push(DoctorCheck {
-                    name: "LLM CLI Command",
-                    severity: CheckSeverity::Ok,
-                    message: format!("Configured '{}' (executable '{}' found)", cmd, base),
-                });
+                let base_name = Path::new(base)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(base);
+                let is_agy = base_name.eq_ignore_ascii_case("agy")
+                    || base_name.eq_ignore_ascii_case("agy.exe");
+                if is_agy {
+                    let tokens: Vec<&str> = clean.split_whitespace().collect();
+                    let has_print = tokens
+                        .iter()
+                        .any(|t| *t == "-p" || *t == "--print" || *t == "--prompt");
+                    let has_model = tokens
+                        .iter()
+                        .any(|t| *t == "--model" || t.starts_with("--model="));
+                    if !has_print || !has_model {
+                        let mut missing = Vec::new();
+                        if !has_print {
+                            missing.push("-p");
+                        }
+                        if !has_model {
+                            missing.push("--model <slug>");
+                        }
+                        checks.push(DoctorCheck {
+                            name: "LLM CLI Command",
+                            severity: CheckSeverity::Warn,
+                            message: format!(
+                                "Configured '{}' (missing {}). Bare agy uses your default coding model with full agent overhead; run `agy models` and configure e.g. 'experienced-llms config --llm \"agy -p --disable-slash-commands --model gemini-helium-low\"'",
+                                cmd,
+                                missing.join(" and ")
+                            ),
+                        });
+                    } else {
+                        checks.push(DoctorCheck {
+                            name: "LLM CLI Command",
+                            severity: CheckSeverity::Ok,
+                            message: format!("Configured '{}' (executable '{}' found)", cmd, base),
+                        });
+                    }
+                } else {
+                    checks.push(DoctorCheck {
+                        name: "LLM CLI Command",
+                        severity: CheckSeverity::Ok,
+                        message: format!("Configured '{}' (executable '{}' found)", cmd, base),
+                    });
+                }
             } else {
                 checks.push(DoctorCheck {
                     name: "LLM CLI Command",
@@ -428,6 +468,20 @@ pub fn run_doctor_checks(home_dir_opt: Option<&Path>, db_path_opt: Option<&Path>
                 ),
             });
         }
+    }
+
+    let stale_backups = integrations::find_stale_skill_backups(&skill_dir);
+    if !stale_backups.is_empty() {
+        checks.push(DoctorCheck {
+            name: "Skill Dir Backups",
+            severity: CheckSeverity::Warn,
+            message: format!(
+                "Found {} stale SKILL.md.bak_* file(s) inside {} (safe to delete or move to {})",
+                stale_backups.len(),
+                skill_dir.display(),
+                home.join("backups").display()
+            ),
+        });
     }
 
     DoctorReport { checks }

@@ -147,6 +147,10 @@ pub enum Commands {
         /// Override maximum words ceiling for EXPERIENCE.md (default: 1200)
         #[arg(long = "max-words")]
         max_words: Option<usize>,
+
+        /// Force consolidation LLM call even when there are no pending facts
+        #[arg(long = "force")]
+        force: bool,
     },
 
     /// Inspect, search, edit, verify, supersede, or delete stored memory facts
@@ -501,6 +505,7 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             date,
             llm,
             max_words,
+            force,
         } => {
             let client = match llm_client::get_llm_client(llm.as_deref()) {
                 Ok(c) => c,
@@ -524,7 +529,13 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
 
             let consolidator = consolidator::InterdayConsolidator::new(Some(client));
             let engine_type = "cli_external_cmd";
-            let res = consolidator.consolidate(date.as_deref(), max_words, Some(engine_type), None);
+            let res = consolidator.consolidate_with_options(
+                date.as_deref(),
+                max_words,
+                Some(engine_type),
+                None,
+                force,
+            );
             lock.release();
 
             match res {

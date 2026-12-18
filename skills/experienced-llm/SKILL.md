@@ -76,7 +76,7 @@ Consolidation merges pending intraday facts (`is_consolidated = 0`) into active 
 Runs automatically on the first `log` of each day (protected by a 20-minute concurrency lock), or on demand via terminal:
 ```bash
 # Run consolidation with external CLI tool (e.g. agy, claude, ollama)
-experienced-llms consolidate --llm "agy query"
+experienced-llms consolidate --llm "agy -p --disable-slash-commands --model gemini-helium-low"
 ```
 
 ### Consolidation Options:
@@ -89,16 +89,43 @@ experienced-llms consolidate --llm "agy query"
 
 Consolidation requires an external LLM CLI command to synthesize and deduplicate heuristics (there is no default fallback; default is null).
 
-### Setting or Adjusting the LLM CLI Command:
+### Setting or Adjusting the LLM CLI Command & Model:
+Use a **fast, low-cost model** for consolidation — compaction only deduplicates short rules and emits JSON, so heavy reasoning models waste tokens and latency.
+
 ```bash
-# Configure the LLM command (persisted in ~/.experienced-llms/config.json):
-experienced-llms config --llm "agy query"          # For Google Antigravity / Gemini CLI
-experienced-llms config --llm "claude -p"           # For Anthropic Claude Code
-experienced-llms config --llm "ollama run mistral"  # For local Ollama
+# Google Antigravity CLI (run `agy models` to list available model slugs)
+experienced-llms config --llm "agy -p --disable-slash-commands --model gemini-helium-low"
+
+# Anthropic Claude Code (use a fast model such as haiku/sonnet)
+experienced-llms config --llm "claude -p --model <model_alias>"
+
+# Local Ollama (zero API token cost)
+experienced-llms config --llm "ollama run <model_name>"
 
 # View current configuration:
-experienced-llms config
+experienced-llms config --show
 ```
+
+> **Note on `agy` flags:** Do **not** use `agy query` (that subcommand does not exist). Always pass `-p` (`--print`) for non-interactive stdin/stdout execution, `--disable-slash-commands` to avoid loading skills/commands during compaction, and `--model <slug>` to pin a lightweight model instead of your interactive coding default. You can list valid slugs with `agy models` and adjust reasoning effort with `--effort low|medium|high` when using a base model name.
+
+### Agent Skill Installation Paths:
+When installing `SKILL.md` into a specific coding agent, use its official global skill directory (or pass `--skill-dir <path>` to `experienced-llms init` / `experienced-llms config`):
+
+| Agent | Global Skill Path | Project-Level Path | Notes |
+| --- | --- | --- | --- |
+| **Google Antigravity / Gemini** | `~/.gemini/config/skills/experienced-llms/SKILL.md` | — | Default autodetected path |
+| **Pi coding agent** | `~/.pi/agent/skills/experienced-llms/SKILL.md` | `.pi/skills/experienced-llms/SKILL.md` | Manual trigger: `/skill:experienced-llm` |
+| **OpenAI Codex CLI** | `~/.codex/skills/experienced-llms/SKILL.md` | `.agents/skills/experienced-llms/SKILL.md` | Respects `$CODEX_HOME/skills/`; also checks `~/.agents/skills/` |
+| **GitHub Copilot CLI** | `~/.copilot/skills/experienced-llms/SKILL.md` | `.github/skills/experienced-llms/SKILL.md` | Also checks `~/.agents/skills/` and `COPILOT_SKILLS_DIRS` |
+| **Claude Code** | `~/.claude/skills/experienced-llms/SKILL.md` | `.claude/skills/experienced-llms/SKILL.md` | Run `/reload-skills` to refresh in an active session |
+| **Cursor** | `~/.cursor/skills/experienced-llms/SKILL.md` | `.cursor/skills/experienced-llms/SKILL.md` | Also checks `~/.agents/skills/` |
+| **Windsurf** | `~/.codeium/windsurf/skills/experienced-llms/SKILL.md` | `.windsurf/skills/experienced-llms/SKILL.md` | Progressive disclosure via YAML frontmatter |
+
+> **Cross-platform paths:** `~` resolves to the current user's home directory on every OS:
+> - **Linux:** `/home/<user>/...`
+> - **macOS:** `/Users/<user>/...`
+> - **Windows:** `%USERPROFILE%\...` (e.g. `C:\Users\<user>\...`, using `\`, which PowerShell also accepts as `~/...`).
+> - **WSL:** Has its own `$HOME` (`/home/<user>/...`) separate from Windows (`%USERPROFILE%`, mounted at `/mnt/c/Users/<user>/...`). Install the skill inside the environment where the agent runs, or symlink the Windows and WSL directories (including `~/.experienced-llms`) if you want them shared.
 
 ### Auto-Consolidation Error Protocol:
 If `experienced-llms log` or `experienced-llms consolidate` fails with an error (e.g. `Auto-consolidation failed: No LLM CLI command is configured` or external command execution error):

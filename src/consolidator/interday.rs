@@ -321,6 +321,16 @@ impl InterdayConsolidator {
         target_date: Option<&str>,
         max_words: Option<usize>,
     ) -> ConsolidationPromptResult {
+        self.build_consolidation_prompt_with_options(conn, target_date, max_words, false)
+    }
+
+    pub fn build_consolidation_prompt_with_options(
+        &self,
+        conn: &rusqlite::Connection,
+        target_date: Option<&str>,
+        max_words: Option<usize>,
+        force: bool,
+    ) -> ConsolidationPromptResult {
         let cfg = config::load_config();
         let limit_words = max_words.unwrap_or(cfg.max_experience_words);
 
@@ -353,11 +363,25 @@ impl InterdayConsolidator {
             return Ok((None, None, meta));
         }
 
+        // Validate/load template before checking pending_facts so missing template still fails hard.
+        let template = prompt_template::get_consolidation_template(self.home_dir.as_deref())?;
+
+        if !force && pending_facts.is_empty() {
+            let meta = ConsolidationMetadata {
+                status: "noop".to_string(),
+                date: now_str,
+                max_words: limit_words,
+                active_facts_count: active_facts.len(),
+                pending_facts_count: 0,
+                pending_fact_ids: Vec::new(),
+            };
+            return Ok((None, None, meta));
+        }
+
         let active_json = serialize_facts_for_prompt(&active_facts)?;
         let pending_json = serialize_facts_for_prompt(&pending_facts)?;
         let safe_master_content = escape_experience_delimiters(master_content.trim());
 
-        let template = prompt_template::get_consolidation_template(self.home_dir.as_deref())?;
         let system_prompt = template.replace("{max_words}", &limit_words.to_string());
 
         let user_prompt = format!(
@@ -574,6 +598,17 @@ impl InterdayConsolidator {
         engine_type_override: Option<&str>,
         db_path: Option<&Path>,
     ) -> Result<(PathBuf, String), Box<dyn std::error::Error>> {
+        self.consolidate_with_options(target_date, max_words, engine_type_override, db_path, false)
+    }
+
+    pub fn consolidate_with_options(
+        &self,
+        target_date: Option<&str>,
+        max_words: Option<usize>,
+        engine_type_override: Option<&str>,
+        db_path: Option<&Path>,
+        force: bool,
+    ) -> Result<(PathBuf, String), Box<dyn std::error::Error>> {
         let client = self
             .llm_client
             .as_ref()
@@ -594,7 +629,7 @@ impl InterdayConsolidator {
         let _ = db::archive_stale_facts(&conn, 90);
 
         let (sys_prompt_opt, user_prompt_opt, meta) =
-            self.build_consolidation_prompt(&conn, target_date, max_words)?;
+            self.build_consolidation_prompt_with_options(&conn, target_date, max_words, force)?;
 
         let sys_prompt = match sys_prompt_opt {
             Some(s) => s,
@@ -606,10 +641,12 @@ impl InterdayConsolidator {
                         "Rebuilt missing master experience from active facts.".to_string(),
                     ));
                 }
-                return Ok((
-                    master_path,
-                    "No active or pending facts to consolidate.".to_string(),
-                ));
+                let msg = if meta.active_facts_count > 0 {
+                    "No pending facts to consolidate (use --force to re-consolidate active facts)."
+                } else {
+                    "No active or pending facts to consolidate."
+                };
+                return Ok((master_path, msg.to_string()));
             }
         };
         let user_prompt = user_prompt_opt.unwrap_or_default();

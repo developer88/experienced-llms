@@ -16,14 +16,70 @@ pub fn get_default_skill_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".gemini/config/skills/experienced-llms"))
 }
 
-/// Creates a timestamped backup copy: <filename>.bak_<YYYYMMDD_HHMMSS>
+pub const MAX_BACKUPS_PER_FILE: usize = 5;
+
+/// Creates a timestamped backup copy under `~/.experienced-llms/backups/<filename>.bak_<YYYYMMDD_HHMMSS>`
+/// instead of polluting the target (e.g. skill) directory, and prunes older backups for the same file.
 pub fn backup_file(path: &Path) -> io::Result<PathBuf> {
-    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let backups_dir = crate::config::get_experienced_home().join("backups");
+    fs::create_dir_all(&backups_dir)?;
+
+    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S_%3f");
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let backup_name = format!("{}.bak_{}", file_name, timestamp);
-    let backup_path = path.with_file_name(backup_name);
+    let prefix = format!("{}.bak_", file_name);
+    let mut backup_path = backups_dir.join(format!("{}{}", prefix, timestamp));
+    let mut counter: u32 = 1;
+    while backup_path.exists() {
+        backup_path = backups_dir.join(format!("{}{}_{}", prefix, timestamp, counter));
+        counter += 1;
+    }
+
     fs::copy(path, &backup_path)?;
+    prune_backups(&backups_dir, &prefix, MAX_BACKUPS_PER_FILE);
     Ok(backup_path)
+}
+
+fn prune_backups(backups_dir: &Path, prefix: &str, keep: usize) {
+    let mut matches: Vec<PathBuf> = match fs::read_dir(backups_dir) {
+        Ok(entries) => entries
+            .filter_map(|e| e.ok().map(|entry| entry.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|name| name.starts_with(prefix))
+                        .unwrap_or(false)
+            })
+            .collect(),
+        Err(_) => return,
+    };
+    if matches.len() <= keep {
+        return;
+    }
+    matches.sort();
+    let remove_count = matches.len() - keep;
+    for old in matches.into_iter().take(remove_count) {
+        let _ = fs::remove_file(old);
+    }
+}
+
+/// Returns any legacy `SKILL.md.bak_*` backup files sitting inside a skill directory.
+pub fn find_stale_skill_backups(skill_dir: &Path) -> Vec<PathBuf> {
+    let mut stale: Vec<PathBuf> = match fs::read_dir(skill_dir) {
+        Ok(entries) => entries
+            .filter_map(|e| e.ok().map(|entry| entry.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|name| name.starts_with("SKILL.md.bak_"))
+                        .unwrap_or(false)
+            })
+            .collect(),
+        Err(_) => return Vec::new(),
+    };
+    stale.sort();
+    stale
 }
 
 /// Prompts user to overwrite or skip when a file already exists.

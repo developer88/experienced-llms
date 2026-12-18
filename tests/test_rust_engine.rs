@@ -2307,3 +2307,177 @@ fn test_post_consolidation_validation_blocks_injection_and_id_tampering() {
         FactStatus::Superseded
     );
 }
+
+#[test]
+fn test_consolidate_skips_llm_when_no_pending_facts_unless_forced() {
+    let dir = tempdir().expect("Failed to create tempdir");
+    let home = dir.path().to_path_buf();
+    let db_path = home.join("memory.db");
+    let conn = db::init_db(Some(&db_path)).expect("init db");
+    experienced_llms::config::ensure_template_with_prompt(&home, true).expect("ensure template");
+
+    let mut f1 = MemoryFact::new(
+        FactCategory::UserPreference,
+        "Always run cargo test inside WSL",
+    );
+    f1.is_consolidated = 0;
+    let id1 = db::insert_fact(&conn, &f1).expect("insert fact");
+    drop(conn);
+
+    let mock_response = serde_json::json!({
+        "updated_experience_markdown": "# Master AI Experience\n\n## 1. User Directives & Preferences\n- Always run cargo test inside WSL\n",
+        "processed_pending_ids": [id1],
+        "superseded_fact_ids": [],
+        "summary_of_changes": "Initial consolidation"
+    })
+    .to_string();
+
+    let mock = experienced_llms::llm_client::MockLLMClient::new(mock_response);
+    let consolidator = experienced_llms::consolidator::InterdayConsolidator::with_home(
+        Some(Box::new(mock.clone())),
+        Some(home.clone()),
+    );
+
+    // First run has 1 pending fact -> invokes LLM
+    consolidator
+        .consolidate(Some("2026-12-18"), None, Some("mock"), Some(&db_path))
+        .expect("first consolidate");
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
+
+    // Second run has 0 pending facts (1 active) -> MUST skip LLM
+    let (_, msg) = consolidator
+        .consolidate(Some("2026-12-18"), None, Some("mock"), Some(&db_path))
+        .expect("second consolidate noop");
+    assert!(msg.contains("No pending facts"), "unexpected msg: {}", msg);
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
+
+    // Forced run bypasses empty-pending guard -> invokes LLM
+    consolidator
+        .consolidate_with_options(Some("2026-12-18"), None, Some("mock"), Some(&db_path), true)
+        .expect("forced consolidate");
+    assert_eq!(mock.calls.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn test_backup_file_centralized_and_pruned() {
+    let dir = tempdir().expect("Failed to create tempdir");
+    let skill_dir = dir.path().join("my_skill");
+    fs::create_dir_all(&skill_dir).unwrap();
+    let skill_file = skill_dir.join("SKILL.md");
+    fs::write(&skill_file, "v0").unwrap();
+
+    // Verify backups go to ~/.experienced-llms/backups/ and never next to SKILL.md
+    // NOTE: use an isolated home via env var by spawning a tiny check or checking dir directly.
+    let home = dir.path().join("exp_home");
+    let prev = std::env::var_os("EXPERIENCED_LLMS_HOME");
+    std::env::set_var("EXPERIENCED_LLMS_HOME", &home);
+
+    for i in 1..=7 {
+        fs::write(&skill_file, format!("v{}", i)).unwrap();
+        let bak = experienced_llms::integrations::backup_file(&skill_file).expect("backup_file");
+        assert!(
+            bak.starts_with(home.join("backups")),
+            "backup {} must live in {:?}",
+            bak.display(),
+            home.join("backups")
+        );
+    }
+
+    match prev {
+        Some(v) => std::env::set_var("EXPERIENCED_LLMS_HOME", v),
+        None => std::env::remove_var("EXPERIENCED_LLMS_HOME"),
+    }
+
+    // Skill directory must contain NO .bak_* files
+    assert!(experienced_llms::integrations::find_stale_skill_backups(&skill_dir).is_empty());
+
+    // Backups dir must prune to MAX_BACKUPS_PER_FILE (5)
+    let backup_entries: Vec<_> = fs::read_dir(home.join("backups"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .collect();
+    assert_eq!(
+        backup_entries.len(),
+        experienced_llms::integrations::MAX_BACKUPS_PER_FILE
+    );
+
+    // Legacy stale backup inside skill dir should be detected
+    let stale_path = skill_dir.join("SKILL.md.bak_20260101_000000");
+    fs::write(&stale_path, "legacy").unwrap();
+    let found = experienced_llms::integrations::find_stale_skill_backups(&skill_dir);
+    assert_eq!(found, vec![stale_path]);
+}
+
+#[test]
+fn test_doctor_warns_on_bare_agy_and_stale_skill_backups() {
+    let dir = tempdir().expect("Failed to create tempdir");
+    let exe = env!("CARGO_BIN_EXE_experienced-llms");
+    let skill_dir = dir.path().join("skill");
+    let fake_agy = dir.path().join("agy");
+    fs::write(&fake_agy, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake_agy, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // Initialize with bare fake agy path
+    let init = Command::new(exe)
+        .args(["init", "--yes", "--llm"])
+        .arg(&fake_agy)
+        .args(["--skill-dir"])
+        .arg(&skill_dir)
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("init with bare agy");
+    assert!(init.status.success());
+
+    // Place a stale backup inside skill_dir
+    fs::write(skill_dir.join("SKILL.md.bak_20260101_000000"), "old").unwrap();
+
+    let doc_warn = Command::new(exe)
+        .args(["doctor"])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("doctor with warnings");
+    let out_warn = String::from_utf8_lossy(&doc_warn.stdout);
+    assert!(
+        doc_warn.status.success(),
+        "warnings should not fail doctor: {}",
+        out_warn
+    );
+    assert!(
+        out_warn.contains("missing -p and --model <slug>"),
+        "expected bare agy warning, got:\n{}",
+        out_warn
+    );
+    assert!(
+        out_warn.contains("Skill Dir Backups"),
+        "expected stale skill backups warning, got:\n{}",
+        out_warn
+    );
+
+    // Configuring -p and --model clears the agy warning
+    let cfg_cmd = format!(
+        "{} -p --disable-slash-commands --model gemini-helium-low",
+        fake_agy.display()
+    );
+    let _ = Command::new(exe)
+        .args(["config", "--llm", &cfg_cmd])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("config agy flags");
+    fs::remove_file(skill_dir.join("SKILL.md.bak_20260101_000000")).unwrap();
+
+    let doc_ok = Command::new(exe)
+        .args(["doctor"])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("doctor healthy");
+    let out_ok = String::from_utf8_lossy(&doc_ok.stdout);
+    assert!(
+        out_ok.contains("Status: HEALTHY"),
+        "expected HEALTHY after fixing agy flags & stale backup, got:\n{}",
+        out_ok
+    );
+}

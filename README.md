@@ -106,7 +106,8 @@ cat ~/.experienced-llms/EXPERIENCE.md
 ### 3. Run Consolidation
 ```bash
 # Using external CLI tool (e.g. agy, claude, ollama)
-experienced-llms consolidate --llm "agy"
+# Run `agy models` to pick a fast, low-cost model slug for consolidation
+experienced-llms consolidate --llm "agy -p --disable-slash-commands --model gemini-helium-low"
 ```
 
 ### 4. Initialize & Configure Agent Skill Directory
