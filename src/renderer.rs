@@ -361,9 +361,27 @@ pub fn rebuild_master_experience(
     let rendered_md = render_active_experience_markdown(&active_facts, max_words);
 
     let master_file = config::get_master_experience_file();
-    fs::write(master_file, &rendered_md).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
-    })?;
+    let tmp_name = format!(".EXPERIENCE.md.tmp.{}", std::process::id());
+    let tmp_path = master_file
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(tmp_name);
+    if let Err(e) = fs::write(&tmp_path, &rendered_md) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(e),
+        ));
+    }
+    if let Err(e) = fs::rename(&tmp_path, &master_file) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(e),
+        ));
+    }
 
     Ok((active_facts.len(), rendered_md))
 }

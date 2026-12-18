@@ -24,7 +24,7 @@ Experienced LLMs operates with a strict privacy guarantee and a clean 2-componen
    - Zero workspace pollution: No hidden dotfiles or config directories in project folders.
 
 2. **Injected Agent Instructions**:
-   - Lightweight skill instructions injected into your LLM agents (Antigravity, Claude, Copilot, Cursor, Pi).
+   - Lightweight skill instructions injected into your LLM agents (Antigravity, Pi, Codex, Copilot, Claude Code, Cursor, Windsurf).
    - Directs the agent to consult `EXPERIENCE.md` on startup and log corrections or workflow preferences during development.
 
 ---
@@ -112,7 +112,7 @@ experienced-llms consolidate --llm "agy -p --disable-slash-commands --model gemi
 
 ### 4. Initialize & Configure Agent Skill Directory
 ```bash
-# Interactive initialization (autodetects Antigravity, Claude, Cursor, or prompts for path)
+# Interactive initialization (autodetects Antigravity, Pi, Codex, Copilot, Claude Code, Cursor, Windsurf)
 experienced-llms init
 
 # Or explicitly specify agent skill directory:

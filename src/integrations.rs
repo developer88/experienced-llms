@@ -18,11 +18,16 @@ pub fn get_default_skill_dir() -> PathBuf {
 
 pub const MAX_BACKUPS_PER_FILE: usize = 5;
 
-/// Creates a timestamped backup copy under `~/.experienced-llms/backups/<filename>.bak_<YYYYMMDD_HHMMSS>`
+/// Creates a timestamped backup copy under `~/.experienced-llms/backups/<filename>.bak_<YYYYMMDD_HHMMSS_mmm>`
 /// instead of polluting the target (e.g. skill) directory, and prunes older backups for the same file.
 pub fn backup_file(path: &Path) -> io::Result<PathBuf> {
     let backups_dir = crate::config::get_experienced_home().join("backups");
-    fs::create_dir_all(&backups_dir)?;
+    backup_file_in(path, &backups_dir)
+}
+
+/// Creates a timestamped backup copy inside `backups_dir` and prunes older backups for the same file.
+pub fn backup_file_in(path: &Path, backups_dir: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(backups_dir)?;
 
     let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S_%3f");
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
@@ -35,7 +40,7 @@ pub fn backup_file(path: &Path) -> io::Result<PathBuf> {
     }
 
     fs::copy(path, &backup_path)?;
-    prune_backups(&backups_dir, &prefix, MAX_BACKUPS_PER_FILE);
+    prune_backups(backups_dir, &prefix, MAX_BACKUPS_PER_FILE);
     Ok(backup_path)
 }
 
@@ -114,11 +119,49 @@ pub struct DetectedAgentSkill {
 
 /// Automatically detects installed AI agent environments on the host machine.
 pub fn detect_agent_skill_dirs() -> Vec<DetectedAgentSkill> {
-    let mut detected = Vec::new();
     let home = match dirs::home_dir() {
         Some(h) => h,
-        None => return detected,
+        None => return Vec::new(),
     };
+    let codex_home = std::env::var("CODEX_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(crate::config::resolve_path);
+    let copilot_skills_dirs = std::env::var("COPILOT_SKILLS_DIRS")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    detect_agent_skill_dirs_in(&home, codex_home.as_deref(), copilot_skills_dirs.as_deref())
+}
+
+/// Returns the default Codex skills directory, honoring `CODEX_HOME` if set.
+pub fn get_codex_skill_dir(home: &Path, codex_home: Option<&Path>) -> PathBuf {
+    codex_home
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"))
+        .join("skills")
+        .join("experienced-llms")
+}
+
+/// Returns the default GitHub Copilot skills directory, honoring the first entry of `COPILOT_SKILLS_DIRS` if set.
+pub fn get_copilot_skill_dir(home: &Path, copilot_skills_dirs: Option<&str>) -> PathBuf {
+    if let Some(raw) = copilot_skills_dirs {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        if let Some(first) = raw.split(sep).map(str::trim).find(|s| !s.is_empty()) {
+            return crate::config::resolve_path(first).join("experienced-llms");
+        }
+    }
+    home.join(".copilot")
+        .join("skills")
+        .join("experienced-llms")
+}
+
+/// Deterministic helper to detect installed AI agent environments relative to `home`.
+pub fn detect_agent_skill_dirs_in(
+    home: &Path,
+    codex_home: Option<&Path>,
+    copilot_skills_dirs: Option<&str>,
+) -> Vec<DetectedAgentSkill> {
+    let mut detected = Vec::new();
 
     // 1. Google Antigravity / Gemini: ~/.gemini
     let gemini_base = home.join(".gemini");
@@ -132,7 +175,43 @@ pub fn detect_agent_skill_dirs() -> Vec<DetectedAgentSkill> {
         });
     }
 
-    // 2. Claude Code: ~/.claude
+    // 2. Pi coding agent: ~/.pi
+    let pi_base = home.join(".pi");
+    if pi_base.is_dir() {
+        detected.push(DetectedAgentSkill {
+            name: "Pi coding agent",
+            path: pi_base
+                .join("agent")
+                .join("skills")
+                .join("experienced-llms"),
+        });
+    }
+
+    // 3. OpenAI Codex CLI: $CODEX_HOME or ~/.codex
+    let codex_base = codex_home
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"));
+    if codex_base.is_dir() {
+        detected.push(DetectedAgentSkill {
+            name: "OpenAI Codex CLI",
+            path: get_codex_skill_dir(home, codex_home),
+        });
+    }
+
+    // 4. GitHub Copilot CLI: COPILOT_SKILLS_DIRS or ~/.copilot
+    let copilot_base = home.join(".copilot");
+    if copilot_skills_dirs
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+        || copilot_base.is_dir()
+    {
+        detected.push(DetectedAgentSkill {
+            name: "GitHub Copilot CLI",
+            path: get_copilot_skill_dir(home, copilot_skills_dirs),
+        });
+    }
+
+    // 5. Claude Code: ~/.claude
     let claude_base = home.join(".claude");
     if claude_base.is_dir() {
         detected.push(DetectedAgentSkill {
@@ -141,7 +220,7 @@ pub fn detect_agent_skill_dirs() -> Vec<DetectedAgentSkill> {
         });
     }
 
-    // 3. Cursor: ~/.cursor
+    // 6. Cursor: ~/.cursor
     let cursor_base = home.join(".cursor");
     if cursor_base.is_dir() {
         detected.push(DetectedAgentSkill {
@@ -150,7 +229,7 @@ pub fn detect_agent_skill_dirs() -> Vec<DetectedAgentSkill> {
         });
     }
 
-    // 4. Windsurf / Codeium: ~/.codeium
+    // 7. Windsurf / Codeium: ~/.codeium
     let codeium_base = home.join(".codeium");
     if codeium_base.is_dir() {
         detected.push(DetectedAgentSkill {
@@ -197,6 +276,13 @@ pub fn prompt_user_for_skill_dir() -> io::Result<Option<PathBuf>> {
     }
 
     // Case 2: Multiple detected, or none detected, or user declined single detected
+    let codex_home = std::env::var("CODEX_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(crate::config::resolve_path);
+    let copilot_skills_dirs = std::env::var("COPILOT_SKILLS_DIRS")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     let default_options = [
         (
             "Google Antigravity / Gemini",
@@ -206,12 +292,34 @@ pub fn prompt_user_for_skill_dir() -> io::Result<Option<PathBuf>> {
                 .join("experienced-llms"),
         ),
         (
+            "Pi coding agent",
+            home.join(".pi")
+                .join("agent")
+                .join("skills")
+                .join("experienced-llms"),
+        ),
+        (
+            "OpenAI Codex CLI",
+            get_codex_skill_dir(&home, codex_home.as_deref()),
+        ),
+        (
+            "GitHub Copilot CLI",
+            get_copilot_skill_dir(&home, copilot_skills_dirs.as_deref()),
+        ),
+        (
             "Claude Code",
             home.join(".claude").join("skills").join("experienced-llms"),
         ),
         (
             "Cursor",
             home.join(".cursor").join("skills").join("experienced-llms"),
+        ),
+        (
+            "Windsurf",
+            home.join(".codeium")
+                .join("windsurf")
+                .join("skills")
+                .join("experienced-llms"),
         ),
     ];
 
@@ -221,7 +329,7 @@ pub fn prompt_user_for_skill_dir() -> io::Result<Option<PathBuf>> {
         let tag = if is_detected { " [DETECTED]" } else { "" };
         println!("  [{}] {} ({}){}", i + 1, name, path.display(), tag);
     }
-    println!("  [4] Custom directory path");
+    println!("  [8] Custom directory path");
     println!("  [s] Skip skill installation");
 
     let default_idx = if !detected.is_empty() {
@@ -234,7 +342,7 @@ pub fn prompt_user_for_skill_dir() -> io::Result<Option<PathBuf>> {
         1
     };
 
-    print!("Select an option [1-4, s] (default: {}): ", default_idx);
+    print!("Select an option [1-8, s] (default: {}): ", default_idx);
     let _ = io::stdout().flush();
 
     let mut input = String::new();
@@ -245,7 +353,11 @@ pub fn prompt_user_for_skill_dir() -> io::Result<Option<PathBuf>> {
             "1" => Ok(Some(default_options[0].1.clone())),
             "2" => Ok(Some(default_options[1].1.clone())),
             "3" => Ok(Some(default_options[2].1.clone())),
-            "4" | "c" | "custom" => {
+            "4" => Ok(Some(default_options[3].1.clone())),
+            "5" => Ok(Some(default_options[4].1.clone())),
+            "6" => Ok(Some(default_options[5].1.clone())),
+            "7" => Ok(Some(default_options[6].1.clone())),
+            "8" | "c" | "custom" => {
                 print!("Enter custom directory path: ");
                 let _ = io::stdout().flush();
                 let mut custom = String::new();
@@ -362,18 +474,33 @@ pub fn install_antigravity(
     ))
 }
 
-/// Installs canonical agent skill. Modifying workspace project files (CLAUDE.md, AGENTS.md,
-/// .cursorrules, copilot-instructions.md) has been completely discontinued.
+/// Installs canonical agent skill into all detected agent environments (or default skill dir
+/// if none detected). Modifying workspace project files (CLAUDE.md, AGENTS.md, .cursorrules,
+/// copilot-instructions.md) has been completely discontinued.
 pub fn auto_detect_and_install_all(_workspace: Option<&Path>) -> Vec<String> {
     let mut results = Vec::new();
-    if ensure_skill_with_prompt(None, true).is_ok() {
-        let skill_dir =
-            crate::config::get_configured_skill_dir().unwrap_or_else(get_default_skill_dir);
-        let skill_file = skill_dir.join("SKILL.md");
-        results.push(format!(
-            "[+] Installed agent skill: {}",
-            skill_file.display()
-        ));
+    let detected = detect_agent_skill_dirs();
+    if detected.is_empty() {
+        if ensure_skill_with_prompt(None, true).is_ok() {
+            let skill_dir =
+                crate::config::get_configured_skill_dir().unwrap_or_else(get_default_skill_dir);
+            let skill_file = skill_dir.join("SKILL.md");
+            results.push(format!(
+                "[+] Installed agent skill: {}",
+                skill_file.display()
+            ));
+        }
+        return results;
+    }
+
+    for agent in detected {
+        if ensure_skill_with_prompt(Some(&agent.path), true).is_ok() {
+            results.push(format!(
+                "[+] Installed agent skill ({}): {}",
+                agent.name,
+                agent.path.join("SKILL.md").display()
+            ));
+        }
     }
     results
 }

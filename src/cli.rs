@@ -45,6 +45,10 @@ pub enum Commands {
         /// Optional session identifier
         #[arg(long = "session-id", default_value = "")]
         session_id: String,
+
+        /// Skip automatic daily consolidation for this log call
+        #[arg(long = "no-consolidate")]
+        no_consolidate: bool,
     },
 
     /// Rebuild clean EXPERIENCE.md directly from active SQLite facts
@@ -61,10 +65,10 @@ pub enum Commands {
     /// Run diagnostic checks on environment, config, SQLite, LLM CLI, and skill sync
     Doctor,
 
-    /// Install instructions into AI agents (Antigravity skill)
+    /// Install instructions into AI agents (antigravity, pi, codex, copilot, claude, cursor, windsurf, all)
     #[command(hide = true)]
     Integrate {
-        /// Target agent (antigravity, skill, all)
+        /// Target agent (antigravity, pi, codex, copilot, claude, cursor, windsurf, skill, all)
         #[arg(short = 't', long = "target", default_value = "all")]
         target: String,
 
@@ -113,6 +117,14 @@ pub enum Commands {
         /// Configure target directory for agent skill (SKILL.md)
         #[arg(long = "skill-dir")]
         skill_dir: Option<PathBuf>,
+
+        /// Enable or disable automatic daily consolidation on log (true|false)
+        #[arg(long = "auto-consolidate")]
+        auto_consolidate: Option<bool>,
+
+        /// Minimum pending facts required before auto-consolidation triggers
+        #[arg(long = "min-pending")]
+        min_pending: Option<usize>,
 
         /// Display current configuration values
         #[arg(long = "show")]
@@ -271,6 +283,8 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             clear_llm,
             max_words,
             skill_dir,
+            auto_consolidate,
+            min_pending,
             show,
         } => {
             let mut cfg = config::load_config();
@@ -304,6 +318,21 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                 println!("[✓] Updated skill directory: {}", sd.display());
             }
 
+            if let Some(ac) = auto_consolidate {
+                cfg.auto_consolidate = ac;
+                mutated = true;
+                println!("[✓] Updated auto_consolidate: {}", ac);
+            }
+
+            if let Some(mp) = min_pending {
+                cfg.min_pending_for_autoconsolidate = mp.max(1);
+                mutated = true;
+                println!(
+                    "[✓] Updated min_pending_for_autoconsolidate: {}",
+                    cfg.min_pending_for_autoconsolidate
+                );
+            }
+
             if mutated {
                 config::save_config(&cfg)?;
             }
@@ -315,10 +344,23 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                     None => println!("  LLM CLI Command:      (None / null) -> consolidation will fail hard until configured"),
                 }
                 println!("  Max Experience Words: {}", cfg.max_experience_words);
+                println!("  Auto Consolidate:     {}", cfg.auto_consolidate);
+                println!(
+                    "  Min Pending Facts:    {}",
+                    cfg.min_pending_for_autoconsolidate
+                );
                 let skill_dir_str = config::get_configured_skill_dir()
                     .map(|d| d.display().to_string())
                     .unwrap_or_else(|| "(Default autodetection)".to_string());
                 println!("  Skill Directory:      {}", skill_dir_str);
+
+                let legacy_keys = config::find_legacy_config_keys(&cfg_file);
+                if !legacy_keys.is_empty() {
+                    println!(
+                        "  [!] Legacy unused config keys detected: {} (re-saving config removes them)",
+                        legacy_keys.join(", ")
+                    );
+                }
             }
         }
 
@@ -338,6 +380,7 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             scope,
             reason,
             session_id,
+            no_consolidate,
         } => {
             let cat = FactCategory::from_str(&category).map_err(|_| {
                 format!(
@@ -373,9 +416,11 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
 
             // Auto-consolidation: check if previous consolidation was on a previous day
             // Fails hard if auto-consolidation is needed and cannot complete
-            if let Err(err) = autoconsolidate::check_and_run_autoconsolidation(None, None) {
-                eprintln!("[-] {}", err);
-                std::process::exit(1);
+            if !no_consolidate {
+                if let Err(err) = autoconsolidate::check_and_run_autoconsolidation(None, None) {
+                    eprintln!("[-] {}", err);
+                    std::process::exit(1);
+                }
             }
         }
 
@@ -477,6 +522,32 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                     let msg = integrations::install_antigravity(Some(&dir))?;
                     println!("[+] {}", msg);
                 }
+                "pi" => {
+                    let dir = home
+                        .join(".pi")
+                        .join("agent")
+                        .join("skills")
+                        .join("experienced-llms");
+                    let msg = integrations::install_antigravity(Some(&dir))?;
+                    println!("[+] {}", msg);
+                }
+                "codex" => {
+                    let codex_home = std::env::var("CODEX_HOME")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(config::resolve_path);
+                    let dir = integrations::get_codex_skill_dir(&home, codex_home.as_deref());
+                    let msg = integrations::install_antigravity(Some(&dir))?;
+                    println!("[+] {}", msg);
+                }
+                "copilot" => {
+                    let copilot_dirs = std::env::var("COPILOT_SKILLS_DIRS")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty());
+                    let dir = integrations::get_copilot_skill_dir(&home, copilot_dirs.as_deref());
+                    let msg = integrations::install_antigravity(Some(&dir))?;
+                    println!("[+] {}", msg);
+                }
                 "claude" => {
                     let dir = home.join(".claude").join("skills").join("experienced-llms");
                     let msg = integrations::install_antigravity(Some(&dir))?;
@@ -484,6 +555,15 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "cursor" => {
                     let dir = home.join(".cursor").join("skills").join("experienced-llms");
+                    let msg = integrations::install_antigravity(Some(&dir))?;
+                    println!("[+] {}", msg);
+                }
+                "windsurf" => {
+                    let dir = home
+                        .join(".codeium")
+                        .join("windsurf")
+                        .join("skills")
+                        .join("experienced-llms");
                     let msg = integrations::install_antigravity(Some(&dir))?;
                     println!("[+] {}", msg);
                 }

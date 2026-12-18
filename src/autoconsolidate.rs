@@ -196,11 +196,24 @@ pub fn check_and_run_autoconsolidation(
         return Ok(false);
     }
 
+    let cfg = config::load_config();
+    if !cfg.auto_consolidate {
+        return Ok(false);
+    }
+
     let conn = db::get_connection(Some(&db_path))?;
     let today = Local::now().date_naive();
 
     if !should_autoconsolidate(&conn, today)? {
         return Ok(false);
+    }
+
+    let min_pending = cfg.min_pending_for_autoconsolidate.max(1);
+    if min_pending > 1 {
+        let pending_count = db::get_pending_facts(&conn, None)?.len();
+        if pending_count < min_pending {
+            return Ok(false);
+        }
     }
 
     // Attempt to acquire the 20-minute concurrency lock

@@ -88,7 +88,7 @@ fn serialize_facts_for_prompt(facts: &[MemoryFact]) -> Result<String, serde_json
                 .filter(|r| !r.is_empty()),
         })
         .collect();
-    let json = serde_json::to_string_pretty(&items)?;
+    let json = serde_json::to_string(&items)?;
     Ok(json.replace('<', "\\u003c").replace('>', "\\u003e"))
 }
 

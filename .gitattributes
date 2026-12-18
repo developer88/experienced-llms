@@ -1,5 +1,11 @@
-# Enforce LF for shell scripts to avoid Windows CRLF breakage in WSL/Linux
+# Enforce LF for source, config, docs, and shell scripts to avoid Windows CRLF noise
+*.rs text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.lock text eol=lf
+*.sql text eol=lf
 *.sh text eol=lf
 install.sh text eol=lf
 *.py text eol=lf
-*.md text
+*.md text eol=lf
+*.ps1 text eol=crlf

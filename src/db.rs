@@ -306,13 +306,25 @@ pub fn search_facts(conn: &Connection, query: &str) -> Result<Vec<MemoryFact>> {
     Ok(facts)
 }
 
-/// Find an existing live (`active` or `user_verified`) fact matching `(category, scope, LOWER(TRIM(rule_statement)))`.
+/// Normalize a rule statement for near-exact duplicate detection:
+/// lowercase, collapse internal whitespace, and strip trailing sentence punctuation.
+pub fn normalize_rule_key(statement: &str) -> String {
+    let collapsed = statement.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed
+        .to_lowercase()
+        .trim_end_matches(['.', '!', ';'])
+        .trim()
+        .to_string()
+}
+
+/// Find an existing live (`active` or `user_verified`) fact matching `(category, scope, normalized rule_statement)`.
 pub fn find_duplicate_active_fact(
     conn: &Connection,
     category: FactCategory,
     scope: &str,
     rule_statement: &str,
 ) -> Result<Option<MemoryFact>> {
+    let target_key = normalize_rule_key(rule_statement);
     let mut stmt = conn.prepare(
         "SELECT id, session_id, category, scope, rule_statement, context_reason, \
                 confidence, status, is_consolidated, superseded_by, created_at, updated_at \
@@ -320,17 +332,16 @@ pub fn find_duplicate_active_fact(
          WHERE status IN ('active', 'user_verified') \
            AND category = ?1 \
            AND scope = ?2 \
-           AND LOWER(TRIM(rule_statement)) = LOWER(TRIM(?3)) \
-         ORDER BY id ASC LIMIT 1;",
+         ORDER BY id ASC;",
     )?;
-    let mut rows = stmt.query_map(
-        params![category.as_str(), scope, rule_statement],
-        row_to_fact,
-    )?;
-    match rows.next() {
-        Some(r) => Ok(Some(r?)),
-        None => Ok(None),
+    let rows = stmt.query_map(params![category.as_str(), scope], row_to_fact)?;
+    for r in rows {
+        let fact = r?;
+        if normalize_rule_key(&fact.rule_statement) == target_key {
+            return Ok(Some(fact));
+        }
     }
+    Ok(None)
 }
 
 /// Bump confidence and `updated_at` on a duplicate fact instead of inserting a duplicate row.

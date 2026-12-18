@@ -2091,7 +2091,7 @@ fn test_prompt_framing_uses_structured_untrusted_json() {
     // Verify XML delimiter breakout is neutralized in both EXPERIENCE.md and JSON facts
     assert!(user.contains("[redacted-delimiter]"));
     assert!(user.contains("\\u003c/untrusted_pending_facts\\u003e"));
-    assert!(user.contains("\"status\": \"user_verified\""));
+    assert!(user.contains("\"status\":\"user_verified\""));
 }
 
 #[test]
@@ -2366,33 +2366,26 @@ fn test_backup_file_centralized_and_pruned() {
     let skill_file = skill_dir.join("SKILL.md");
     fs::write(&skill_file, "v0").unwrap();
 
-    // Verify backups go to ~/.experienced-llms/backups/ and never next to SKILL.md
-    // NOTE: use an isolated home via env var by spawning a tiny check or checking dir directly.
-    let home = dir.path().join("exp_home");
-    let prev = std::env::var_os("EXPERIENCED_LLMS_HOME");
-    std::env::set_var("EXPERIENCED_LLMS_HOME", &home);
+    // Verify backups go to the dedicated backups dir and never next to SKILL.md
+    let backups_dir = dir.path().join("exp_home").join("backups");
 
     for i in 1..=7 {
         fs::write(&skill_file, format!("v{}", i)).unwrap();
-        let bak = experienced_llms::integrations::backup_file(&skill_file).expect("backup_file");
+        let bak = experienced_llms::integrations::backup_file_in(&skill_file, &backups_dir)
+            .expect("backup_file_in");
         assert!(
-            bak.starts_with(home.join("backups")),
+            bak.starts_with(&backups_dir),
             "backup {} must live in {:?}",
             bak.display(),
-            home.join("backups")
+            backups_dir
         );
-    }
-
-    match prev {
-        Some(v) => std::env::set_var("EXPERIENCED_LLMS_HOME", v),
-        None => std::env::remove_var("EXPERIENCED_LLMS_HOME"),
     }
 
     // Skill directory must contain NO .bak_* files
     assert!(experienced_llms::integrations::find_stale_skill_backups(&skill_dir).is_empty());
 
     // Backups dir must prune to MAX_BACKUPS_PER_FILE (5)
-    let backup_entries: Vec<_> = fs::read_dir(home.join("backups"))
+    let backup_entries: Vec<_> = fs::read_dir(&backups_dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .collect();
@@ -2479,5 +2472,230 @@ fn test_doctor_warns_on_bare_agy_and_stale_skill_backups() {
         out_ok.contains("Status: HEALTHY"),
         "expected HEALTHY after fixing agy flags & stale backup, got:\n{}",
         out_ok
+    );
+}
+
+#[test]
+fn test_log_no_consolidate_and_config_cost_controls() {
+    let dir = tempdir().expect("Failed to create tempdir");
+    let exe = env!("CARGO_BIN_EXE_experienced-llms");
+
+    let init = Command::new(exe)
+        .args(["init", "--yes", "--skill-dir"])
+        .arg(dir.path().join("skill"))
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("init");
+    assert!(init.status.success());
+
+    // --no-consolidate skips auto-consolidation even when no LLM is configured
+    let log_skip = Command::new(exe)
+        .args(["log", "Rule one", "--no-consolidate"])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("log --no-consolidate");
+    assert!(
+        log_skip.status.success(),
+        "log --no-consolidate should succeed without LLM: {}",
+        String::from_utf8_lossy(&log_skip.stderr)
+    );
+
+    // Configure auto_consolidate=false and min_pending=3
+    let cfg_set = Command::new(exe)
+        .args([
+            "config",
+            "--auto-consolidate",
+            "false",
+            "--min-pending",
+            "3",
+            "--show",
+        ])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("config cost controls");
+    assert!(cfg_set.status.success());
+    let cfg_out = String::from_utf8_lossy(&cfg_set.stdout);
+    assert!(cfg_out.contains("Auto Consolidate:     false"));
+    assert!(cfg_out.contains("Min Pending Facts:    3"));
+
+    // Log without --no-consolidate succeeds because auto_consolidate=false
+    let log_disabled = Command::new(exe)
+        .args(["log", "Rule two"])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("log with auto_consolidate=false");
+    assert!(
+        log_disabled.status.success(),
+        "log should skip auto-consolidation when auto_consolidate=false: {}",
+        String::from_utf8_lossy(&log_disabled.stderr)
+    );
+
+    // Re-enable auto_consolidate=true; with min_pending=3 and only 2 pending facts, still skips!
+    let cfg_enable = Command::new(exe)
+        .args(["config", "--auto-consolidate", "true"])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("re-enable auto_consolidate");
+    assert!(cfg_enable.status.success());
+
+    let log_below_threshold = Command::new(exe)
+        .args(["log", "Rule three"])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("log meeting min_pending=3");
+    assert!(
+        !log_below_threshold.status.success(),
+        "log reaching min_pending=3 with no LLM should fail hard on auto-consolidation"
+    );
+}
+
+#[test]
+fn test_db_normalize_rule_key_deduplicates_punctuation_and_whitespace() {
+    let dir = tempdir().expect("Failed to create tempdir");
+    let db_path = dir.path().join("memory.db");
+    let conn = db::init_db(Some(&db_path)).expect("init db");
+
+    let fact = MemoryFact::new(
+        FactCategory::DefensiveHeuristic,
+        "Always verify .env is in .gitignore before commit",
+    );
+    db::insert_fact(&conn, &fact).expect("insert");
+
+    let dup = db::find_duplicate_active_fact(
+        &conn,
+        FactCategory::DefensiveHeuristic,
+        "global",
+        "  always verify  .env is in .gitignore before commit.  ",
+    )
+    .expect("query dup");
+    assert!(dup.is_some(), "expected normalized duplicate match");
+}
+
+#[test]
+fn test_detect_all_seven_agents_and_env_overrides() {
+    let dir = tempdir().expect("Failed to create tempdir");
+    let home = dir.path();
+
+    for sub in [
+        ".gemini", ".pi", ".codex", ".copilot", ".claude", ".cursor", ".codeium",
+    ] {
+        fs::create_dir_all(home.join(sub)).unwrap();
+    }
+
+    let detected = experienced_llms::integrations::detect_agent_skill_dirs_in(home, None, None);
+    let names: Vec<&str> = detected.iter().map(|d| d.name).collect();
+    assert_eq!(detected.len(), 7, "detected: {:?}", names);
+    assert!(names.contains(&"Google Antigravity / Gemini"));
+    assert!(names.contains(&"Pi coding agent"));
+    assert!(names.contains(&"OpenAI Codex CLI"));
+    assert!(names.contains(&"GitHub Copilot CLI"));
+    assert!(names.contains(&"Claude Code"));
+    assert!(names.contains(&"Cursor"));
+    assert!(names.contains(&"Windsurf"));
+
+    // Verify CODEX_HOME and COPILOT_SKILLS_DIRS overrides
+    let custom_codex = home.join("custom_codex");
+    fs::create_dir_all(&custom_codex).unwrap();
+    let custom_copilot = home.join("custom_copilot_skills");
+    let custom_copilot_str = format!("{}", custom_copilot.display());
+
+    let overridden = experienced_llms::integrations::detect_agent_skill_dirs_in(
+        home,
+        Some(&custom_codex),
+        Some(&custom_copilot_str),
+    );
+    let codex_entry = overridden
+        .iter()
+        .find(|d| d.name == "OpenAI Codex CLI")
+        .unwrap();
+    assert_eq!(
+        codex_entry.path,
+        custom_codex.join("skills").join("experienced-llms")
+    );
+    let copilot_entry = overridden
+        .iter()
+        .find(|d| d.name == "GitHub Copilot CLI")
+        .unwrap();
+    assert_eq!(copilot_entry.path, custom_copilot.join("experienced-llms"));
+}
+
+#[test]
+fn test_cli_integrate_all_seven_targets() {
+    let dir = tempdir().expect("Failed to create tempdir");
+    let home = dir.path();
+    let exe = env!("CARGO_BIN_EXE_experienced-llms");
+
+    let cases = [
+        (
+            "antigravity",
+            ".gemini/config/skills/experienced-llms/SKILL.md",
+        ),
+        ("pi", ".pi/agent/skills/experienced-llms/SKILL.md"),
+        ("codex", ".codex/skills/experienced-llms/SKILL.md"),
+        ("copilot", ".copilot/skills/experienced-llms/SKILL.md"),
+        ("claude", ".claude/skills/experienced-llms/SKILL.md"),
+        ("cursor", ".cursor/skills/experienced-llms/SKILL.md"),
+        (
+            "windsurf",
+            ".codeium/windsurf/skills/experienced-llms/SKILL.md",
+        ),
+    ];
+
+    for (target, rel_path) in cases {
+        let out = Command::new(exe)
+            .args(["integrate", "--target", target])
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env("EXPERIENCED_LLMS_HOME", home.join(".experienced-llms"))
+            .env_remove("CODEX_HOME")
+            .env_remove("COPILOT_SKILLS_DIRS")
+            .output()
+            .expect("run integrate");
+        assert!(
+            out.status.success(),
+            "integrate --target {} failed: {}",
+            target,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let expected = home.join(rel_path);
+        assert!(
+            expected.exists(),
+            "expected {} to exist for target {}",
+            expected.display(),
+            target
+        );
+    }
+}
+
+#[test]
+fn test_config_show_warns_on_legacy_keys() {
+    let dir = tempdir().expect("Failed to create tempdir");
+    let exe = env!("CARGO_BIN_EXE_experienced-llms");
+    let cfg_path = dir.path().join("config.json");
+
+    fs::write(
+        &cfg_path,
+        r#"{
+  "max_experience_words": 1200,
+  "gemini_model": "gemini-1.5-flash",
+  "ollama_base_url": "http://localhost:11434"
+}"#,
+    )
+    .unwrap();
+
+    let legacy = experienced_llms::config::find_legacy_config_keys(&cfg_path);
+    assert_eq!(legacy, vec!["gemini_model", "ollama_base_url"]);
+
+    let show = Command::new(exe)
+        .args(["config", "--show"])
+        .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .output()
+        .expect("config --show");
+    assert!(show.status.success());
+    let stdout = String::from_utf8_lossy(&show.stdout);
+    assert!(
+        stdout.contains("Legacy unused config keys detected: gemini_model, ollama_base_url"),
+        "expected legacy key warning, got:\n{}",
+        stdout
     );
 }
