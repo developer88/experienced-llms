@@ -161,6 +161,41 @@ fn spawn_external_command(argv: &[String]) -> std::io::Result<std::process::Chil
     first_attempt
 }
 
+/// Prepares argv for invocation and indicates whether the prompt should be written to stdin.
+///
+/// `agy` (Antigravity CLI) requires the prompt as the value of `-p`/`--print`/`--prompt` rather
+/// than reading it from stdin, and fails if `-p` is placed before another flag such as
+/// `--disable-slash-commands`. When `argv[0]` is `agy`/`agy.exe` and no inline `-p=<prompt>`
+/// argument is present, rewrite a bare `-p`/`--print`/`--prompt` to the end with `full_input`.
+pub fn prepare_command_argv_and_stdin(argv: &[String], full_input: &str) -> (Vec<String>, bool) {
+    let base_name = argv
+        .first()
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    let is_agy = base_name.eq_ignore_ascii_case("agy") || base_name.eq_ignore_ascii_case("agy.exe");
+
+    if !is_agy {
+        return (argv.to_vec(), true);
+    }
+
+    let has_inline_print = argv
+        .iter()
+        .any(|t| t.starts_with("-p=") || t.starts_with("--print=") || t.starts_with("--prompt="));
+    if has_inline_print {
+        return (argv.to_vec(), true);
+    }
+
+    let mut rewritten: Vec<String> = argv
+        .iter()
+        .filter(|t| *t != "-p" && *t != "--print" && *t != "--prompt")
+        .cloned()
+        .collect();
+    rewritten.push("-p".to_string());
+    rewritten.push(full_input.to_string());
+    (rewritten, false)
+}
+
 impl LLMClient for ExternalCommandLLMClient {
     fn generate(
         &self,
@@ -184,8 +219,9 @@ impl LLMClient for ExternalCommandLLMClient {
         }
         let full_input = prompt_parts.join("\n\n");
 
-        let argv = parse_command_args(&self.command_str)
+        let raw_argv = parse_command_args(&self.command_str)
             .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+        let (argv, write_stdin) = prepare_command_argv_and_stdin(&raw_argv, &full_input);
 
         let mut child = spawn_external_command(&argv).map_err(|e| {
             format!(
@@ -195,9 +231,11 @@ impl LLMClient for ExternalCommandLLMClient {
         })?;
 
         if let Some(mut stdin) = child.stdin.take() {
-            if let Err(e) = stdin.write_all(full_input.as_bytes()) {
-                if e.kind() != std::io::ErrorKind::BrokenPipe {
-                    return Err(e.into());
+            if write_stdin {
+                if let Err(e) = stdin.write_all(full_input.as_bytes()) {
+                    if e.kind() != std::io::ErrorKind::BrokenPipe {
+                        return Err(e.into());
+                    }
                 }
             }
         }
@@ -330,7 +368,33 @@ pub fn get_llm_client(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_windows_batch_shim, parse_command_args};
+    use super::{is_windows_batch_shim, parse_command_args, prepare_command_argv_and_stdin};
+
+    #[test]
+    fn test_prepare_command_argv_rewrites_agy_print_flag() {
+        let raw = parse_command_args(
+            "/mnt/c/Users/test/agy.exe -p --disable-slash-commands --model gemini-helium-low",
+        )
+        .unwrap();
+        let (argv, write_stdin) = prepare_command_argv_and_stdin(&raw, "hello prompt");
+        assert!(!write_stdin);
+        assert_eq!(
+            argv,
+            vec![
+                "/mnt/c/Users/test/agy.exe",
+                "--disable-slash-commands",
+                "--model",
+                "gemini-helium-low",
+                "-p",
+                "hello prompt",
+            ]
+        );
+
+        let claude = parse_command_args("claude -p --model haiku").unwrap();
+        let (claude_argv, claude_stdin) = prepare_command_argv_and_stdin(&claude, "hello");
+        assert!(claude_stdin);
+        assert_eq!(claude_argv, claude);
+    }
 
     #[test]
     fn test_is_windows_batch_shim_detection() {
