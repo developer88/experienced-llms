@@ -177,24 +177,11 @@ pub fn check_and_run_autoconsolidation(
         return Ok(false);
     }
 
-    let cfg = config::load_config();
-    if !cfg.auto_consolidate {
-        return Ok(false);
-    }
-
     let conn = db::get_connection(Some(&db_path))?;
     let today = time_util::today_utc();
 
     if !should_autoconsolidate(&conn, today)? {
         return Ok(false);
-    }
-
-    let min_pending = cfg.min_pending_for_autoconsolidate.max(1);
-    if min_pending > 1 {
-        let pending_count = db::get_pending_facts(&conn, None)?.len();
-        if pending_count < min_pending {
-            return Ok(false);
-        }
     }
 
     // Attempt to acquire the 20-minute concurrency lock
@@ -211,7 +198,9 @@ pub fn check_and_run_autoconsolidation(
         Ok(c) => c,
         Err(_) => {
             lock.retain_on_failure();
-            return Err("No LLM CLI command is configured. Auto-consolidation requires an LLM CLI to consolidate operational memory into EXPERIENCE.md.\n    To configure an LLM command, run:\n      experienced-llms config --llm \"<cmd>\"\n    Examples:\n      experienced-llms config --llm \"agy -p --disable-slash-commands --model gemini-helium-low\"\n      experienced-llms config --llm \"claude -p\"\n      experienced-llms config --llm \"ollama run mistral\"\n    Or set the EXPERIENCED_LLMS_EXTERNAL_CMD environment variable.".into());
+            let msg = "No LLM CLI command is configured. Auto-consolidation requires an LLM CLI to consolidate operational memory into EXPERIENCE.md.\n    To configure an LLM command, run:\n      experienced-llms config --llm \"<cmd>\"\n    Examples:\n      experienced-llms config --llm \"agy -p --disable-slash-commands --model gemini-helium-low\"\n      experienced-llms config --llm \"claude -p\"\n      experienced-llms config --llm \"ollama run mistral\"\n    Or set the EXPERIENCED_LLMS_LLM_CMD (or legacy EXPERIENCED_LLMS_EXTERNAL_CMD) environment variable.";
+            crate::error_log::append_error(&home, "autoconsolidate", msg);
+            return Err(msg.into());
         }
     };
 
@@ -230,7 +219,9 @@ pub fn check_and_run_autoconsolidation(
         }
         Err(err) => {
             lock.retain_on_failure();
-            Err(format!("Auto-consolidation execution failed: {}.\n    Check your LLM configuration with 'experienced-llms config' or test with 'experienced-llms consolidate --llm \"<cmd>\"'.", err).into())
+            let msg = format!("Auto-consolidation execution failed: {}.\n    Check your LLM configuration with 'experienced-llms config' or test with 'experienced-llms consolidate --llm \"<cmd>\"'.", err);
+            crate::error_log::append_error(&home, "autoconsolidate", &msg);
+            Err(msg.into())
         }
     }
 }

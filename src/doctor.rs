@@ -1,10 +1,14 @@
 use std::fs;
 use std::path::Path;
 
+use crate::agents;
 use crate::autoconsolidate::{LockMetadata, LOCK_EXPIRATION_SECS};
 use crate::config::{self, Config};
 use crate::db;
+use crate::error_log;
 use crate::integrations;
+use crate::time_util;
+use crate::updater;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckSeverity {
@@ -77,6 +81,14 @@ fn is_pid_alive(pid: u32) -> Option<bool> {
 }
 
 pub fn run_doctor_checks(home_dir_opt: Option<&Path>, db_path_opt: Option<&Path>) -> DoctorReport {
+    run_doctor_checks_with_options(home_dir_opt, db_path_opt, true)
+}
+
+pub fn run_doctor_checks_with_options(
+    home_dir_opt: Option<&Path>,
+    db_path_opt: Option<&Path>,
+    check_updates: bool,
+) -> DoctorReport {
     let home = home_dir_opt
         .map(|p| p.to_path_buf())
         .unwrap_or_else(config::get_experienced_home);
@@ -244,7 +256,14 @@ pub fn run_doctor_checks(home_dir_opt: Option<&Path>, db_path_opt: Option<&Path>
                     conn.query_row("PRAGMA integrity_check;", [], |r| r.get(0));
                 let migration_ok: Result<bool, _> = conn
                     .prepare("SELECT 1 FROM schema_migrations WHERE version = ?")
-                    .and_then(|mut s| s.exists([db::BASELINE_VERSION]));
+                    .and_then(|mut s| s.exists([db::BASELINE_VERSION]))
+                    .and_then(|baseline| {
+                        if !baseline {
+                            return Ok(false);
+                        }
+                        conn.prepare("SELECT 1 FROM schema_migrations WHERE version = ?")
+                            .and_then(|mut s| s.exists([db::V2_PENDING_TURNS_VERSION]))
+                    });
                 match (integrity, migration_ok) {
                     (Ok(ref res), Ok(true)) if res.eq_ignore_ascii_case("ok") => {
                         checks.push(DoctorCheck {
@@ -268,9 +287,8 @@ pub fn run_doctor_checks(home_dir_opt: Option<&Path>, db_path_opt: Option<&Path>
                             name: "SQLite Database",
                             severity: CheckSeverity::Fail,
                             message: format!(
-                                "Integrity '{}', but missing baseline migration '{}' (run 'experienced-llms migrate')",
-                                res,
-                                db::BASELINE_VERSION
+                                "Integrity '{}', but missing required migration(s) (run 'experienced-llms migrate')",
+                                res
                             ),
                         });
                     }
@@ -304,13 +322,18 @@ pub fn run_doctor_checks(home_dir_opt: Option<&Path>, db_path_opt: Option<&Path>
     }
 
     // 4. LLM CLI Reachability
-    let env_cmd = std::env::var("EXPERIENCED_LLMS_EXTERNAL_CMD")
+    let env_cmd = std::env::var("EXPERIENCED_LLMS_LLM_CMD")
         .ok()
-        .filter(|s| !s.trim().is_empty());
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("EXPERIENCED_LLMS_EXTERNAL_CMD")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
     let effective_cmd = env_cmd.or_else(|| {
         parsed_cfg
             .as_ref()
-            .and_then(|c| c.external_llm_cmd.clone())
+            .and_then(|c| c.llm_cmd.clone())
             .filter(|s| !s.trim().is_empty())
     });
     match effective_cmd {
@@ -321,7 +344,7 @@ pub fn run_doctor_checks(home_dir_opt: Option<&Path>, db_path_opt: Option<&Path>
                 checks.push(DoctorCheck {
                     name: "LLM CLI Command",
                     severity: CheckSeverity::Fail,
-                    message: "Configured external_llm_cmd is empty".to_string(),
+                    message: "Configured llm_cmd is empty".to_string(),
                 });
             } else if config::command_exists(base) || Path::new(base).exists() {
                 let base_name = Path::new(base)
@@ -384,9 +407,8 @@ pub fn run_doctor_checks(home_dir_opt: Option<&Path>, db_path_opt: Option<&Path>
             checks.push(DoctorCheck {
                 name: "LLM CLI Command",
                 severity: CheckSeverity::Fail,
-                message:
-                    "No external_llm_cmd configured (run 'experienced-llms config --llm \"<cmd>\"')"
-                        .to_string(),
+                message: "No llm_cmd configured (run 'experienced-llms config --llm \"<cmd>\"')"
+                    .to_string(),
             });
         }
     }
@@ -547,6 +569,128 @@ pub fn run_doctor_checks(home_dir_opt: Option<&Path>, db_path_opt: Option<&Path>
                 home.join("backups").display()
             ),
         });
+    }
+
+    // 7. Agent Hooks / Extension Status (skip host paths when inspecting an isolated home)
+    let is_isolated_test_home = home_dir_opt.is_some();
+    if !is_isolated_test_home {
+        for adapter in agents::all_adapters() {
+            let status = adapter.verify_integration();
+            checks.push(DoctorCheck {
+                name: "Agent Hooks",
+                severity: if status.healthy {
+                    CheckSeverity::Ok
+                } else {
+                    CheckSeverity::Warn
+                },
+                message: format!("[{}] {}", status.agent_id, status.details),
+            });
+        }
+    }
+
+    // 8. Inactivity Warning (>24h with no pending_turns, memory_facts, or consolidation)
+    if db_path.exists() {
+        if let Ok(conn) = db::get_connection(Some(&db_path)) {
+            match db::get_last_activity_timestamp(&conn) {
+                Ok(Some(ts)) => {
+                    let now = time_util::now_unix_secs();
+                    if let Some(last_unix) = time_util::parse_datetime_to_unix_utc(&ts) {
+                        let age_secs = now.saturating_sub(last_unix);
+                        if age_secs > db::PENDING_TURNS_WINDOW_SECS {
+                            let hours = age_secs / 3600;
+                            checks.push(DoctorCheck {
+                                name: "Activity Window",
+                                severity: CheckSeverity::Warn,
+                                message: format!(
+                                    "No pending turns, facts, or consolidation in the last {}h (last: {})",
+                                    hours, ts
+                                ),
+                            });
+                        } else {
+                            checks.push(DoctorCheck {
+                                name: "Activity Window",
+                                severity: CheckSeverity::Ok,
+                                message: format!("Active within last 24h (last: {})", ts),
+                            });
+                        }
+                    } else {
+                        checks.push(DoctorCheck {
+                            name: "Activity Window",
+                            severity: CheckSeverity::Ok,
+                            message: format!("Last activity recorded: {}", ts),
+                        });
+                    }
+                }
+                Ok(None) => {
+                    checks.push(DoctorCheck {
+                        name: "Activity Window",
+                        severity: CheckSeverity::Warn,
+                        message: "No pending turns, facts, or consolidation recorded yet (>24h inactivity warning)".to_string(),
+                    });
+                }
+                Err(e) => {
+                    checks.push(DoctorCheck {
+                        name: "Activity Window",
+                        severity: CheckSeverity::Warn,
+                        message: format!("Could not inspect activity timestamps: {}", e),
+                    });
+                }
+            }
+        }
+    }
+
+    // 9. Error Log Inspection
+    let recent_errors = error_log::read_recent_errors(&home, 5);
+    if recent_errors.is_empty() {
+        checks.push(DoctorCheck {
+            name: "Error Log",
+            severity: CheckSeverity::Ok,
+            message: format!(
+                "No errors in {}",
+                error_log::error_log_path(&home).display()
+            ),
+        });
+    } else {
+        checks.push(DoctorCheck {
+            name: "Error Log",
+            severity: CheckSeverity::Warn,
+            message: format!(
+                "{} recent error(s) in {} (latest: {})",
+                recent_errors.len(),
+                error_log::error_log_path(&home).display(),
+                recent_errors.last().map(String::as_str).unwrap_or("")
+            ),
+        });
+    }
+
+    // 10. Update Check (report-only; graceful warning when offline)
+    if check_updates {
+        match updater::check_for_updates(None) {
+            Ok((current, remote, _tag, true)) => {
+                checks.push(DoctorCheck {
+                    name: "Updates",
+                    severity: CheckSeverity::Warn,
+                    message: format!(
+                        "Update available: {} -> {} (run 'experienced-llms update')",
+                        current, remote
+                    ),
+                });
+            }
+            Ok((current, _remote, _tag, false)) => {
+                checks.push(DoctorCheck {
+                    name: "Updates",
+                    severity: CheckSeverity::Ok,
+                    message: format!("Up to date (v{})", current),
+                });
+            }
+            Err(e) => {
+                checks.push(DoctorCheck {
+                    name: "Updates",
+                    severity: CheckSeverity::Warn,
+                    message: format!("Could not check GitHub releases (offline?): {}", e),
+                });
+            }
+        }
     }
 
     DoctorReport { checks }

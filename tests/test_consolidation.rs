@@ -25,7 +25,7 @@ fn test_prompt_template_resolution_and_hierarchy() {
         Some(&home_path),
     )
     .expect("Template should now exist on disk");
-    assert!(default_tmpl.contains("You are the master cognitive consolidation engine"));
+    assert!(default_tmpl.contains("You are the global cognitive consolidation engine"));
     assert!(default_tmpl.contains("## 1. User Directives & Preferences"));
     assert!(default_tmpl.contains("## 2. Defensive Safeguards & Heuristics"));
     assert!(default_tmpl.contains("## 3. Anti-Patterns & Critical Gotchas"));
@@ -416,13 +416,13 @@ fn test_cli_consolidate_execution_and_template_lifecycle() {
         "'prompt' command must be rejected as unknown subcommand"
     );
 
-    // 8. Configure default external_llm_cmd directly in config.json
+    // 8. Configure default llm_cmd directly in config.json
     let cfg_path = home_path.join("config.json");
     let mut cfg: experienced_llms::config::Config = fs::read_to_string(&cfg_path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    cfg.external_llm_cmd = Some(mock_cmd.clone());
+    cfg.llm_cmd = Some(mock_cmd.clone());
     let cfg_json = serde_json::to_string_pretty(&cfg).unwrap();
     fs::write(&cfg_path, cfg_json).expect("Failed to save config.json");
 
@@ -592,13 +592,13 @@ fn test_autoconsolidate_execution_on_log() {
     }
     let mock_cmd = format!("sh {}", mock_script.display());
 
-    // Configure external LLM cmd in config.json
+    // Configure llm_cmd in config.json
     let cfg_path = home.join("config.json");
     let mut cfg: experienced_llms::config::Config = fs::read_to_string(&cfg_path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    cfg.external_llm_cmd = Some(mock_cmd);
+    cfg.llm_cmd = Some(mock_cmd);
     fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
 
     // 3. First log: last consolidation is None -> Auto-consolidation runs!
@@ -613,20 +613,26 @@ fn test_autoconsolidate_execution_on_log() {
         .output()
         .expect("Failed to log 1");
     assert!(log1_out.status.success());
-    let log1_str = String::from_utf8_lossy(&log1_out.stdout);
+
+    // Wait for detached background consolidation to finish writing EXPERIENCE.md (up to 5s)
+    let exp_path = home.join("EXPERIENCE.md");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut consolidated_ok = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(content) = fs::read_to_string(&exp_path) {
+            if content.contains("Autoconsolidated rule") {
+                consolidated_ok = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     assert!(
-        log1_str.contains("Auto-consolidation complete"),
-        "Must run auto-consolidation on first log: {}",
-        log1_str
+        consolidated_ok,
+        "Detached background auto-consolidation must update EXPERIENCE.md on first log"
     );
 
-    // Verify EXPERIENCE.md was created by auto-consolidation
-    let exp_path = home.join("EXPERIENCE.md");
-    assert!(exp_path.exists());
-    let exp_content = fs::read_to_string(&exp_path).unwrap();
-    assert!(exp_content.contains("Autoconsolidated rule"));
-
-    // 4. Second log on SAME day: consolidation already happened today -> Auto-consolidation skipped!
+    // 4. Second log on SAME day: consolidation already happened today -> count stays 1!
     let log2_out = Command::new(exe)
         .env("EXPERIENCED_LLMS_HOME", &home)
         .args([
@@ -638,15 +644,18 @@ fn test_autoconsolidate_execution_on_log() {
         .output()
         .expect("Failed to log 2");
     assert!(log2_out.status.success());
-    let log2_str = String::from_utf8_lossy(&log2_out.stdout);
-    assert!(
-        !log2_str.contains("Auto-consolidation complete"),
-        "Must NOT run auto-consolidation twice on same day"
-    );
-
-    // 5. Simulate yesterday's date in SQLite consolidations table -> Next log triggers auto-consolidation!
+    std::thread::sleep(std::time::Duration::from_millis(200));
     let db_path = home.join("memory.db");
     let conn = db::get_connection(Some(&db_path)).unwrap();
+    let count_same_day: i64 = conn
+        .query_row("SELECT COUNT(*) FROM consolidations;", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        count_same_day, 1,
+        "Must NOT trigger detached auto-consolidation twice on same day"
+    );
+
+    // 5. Simulate yesterday's date in SQLite consolidations table -> Next log triggers detached consolidation!
     let yesterday = format!(
         "{} 10:00:00",
         experienced_llms::time_util::today_utc_offset_days(-1)
@@ -656,6 +665,7 @@ fn test_autoconsolidate_execution_on_log() {
         rusqlite::params![yesterday],
     )
     .unwrap();
+    drop(conn);
 
     let log3_out = Command::new(exe)
         .env("EXPERIENCED_LLMS_HOME", &home)
@@ -668,10 +678,22 @@ fn test_autoconsolidate_execution_on_log() {
         .output()
         .expect("Failed to log 3");
     assert!(log3_out.status.success());
-    let log3_str = String::from_utf8_lossy(&log3_out.stdout);
+
+    let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut count_next_day = 1i64;
+    while std::time::Instant::now() < deadline2 {
+        let c = db::get_connection(Some(&db_path)).unwrap();
+        count_next_day = c
+            .query_row("SELECT COUNT(*) FROM consolidations;", [], |r| r.get(0))
+            .unwrap();
+        if count_next_day >= 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     assert!(
-        log3_str.contains("Auto-consolidation complete"),
-        "Must trigger auto-consolidation when last run was on previous day"
+        count_next_day >= 2,
+        "Must trigger detached auto-consolidation when last run was on previous day"
     );
 }
 
@@ -1108,7 +1130,7 @@ fn test_consolidate_skips_llm_when_no_pending_facts_unless_forced() {
     let (_, msg) = consolidator
         .consolidate(Some("2026-12-18"), None, Some("mock"), Some(&db_path))
         .expect("second consolidate noop");
-    assert!(msg.contains("No pending facts"), "unexpected msg: {}", msg);
+    assert!(msg.contains("No pending inputs"), "unexpected msg: {}", msg);
     assert_eq!(mock.calls.lock().unwrap().len(), 1);
 
     // Forced run bypasses empty-pending guard -> invokes LLM

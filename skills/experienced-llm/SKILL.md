@@ -1,7 +1,7 @@
 ---
 name: experienced-llm
 description: Learns from user interactions and corrections, improving agent behavior on every run. Load to read ~/.experienced-llms/EXPERIENCE.md and log lessons.
-version: 1.2.2
+version: 2.0.0
 author: developer88
 repository: https://github.com/developer88/experienced-llms
 license: MIT
@@ -118,8 +118,6 @@ When installing `SKILL.md` into a specific coding agent, use its official global
 | **OpenAI Codex CLI** | `~/.codex/skills/experienced-llms/SKILL.md` | `.agents/skills/experienced-llms/SKILL.md` | Respects `$CODEX_HOME/skills/`; also checks `~/.agents/skills/` |
 | **GitHub Copilot CLI** | `~/.copilot/skills/experienced-llms/SKILL.md` | `.github/skills/experienced-llms/SKILL.md` | Also checks `~/.agents/skills/` and `COPILOT_SKILLS_DIRS` |
 | **Claude Code** | `~/.claude/skills/experienced-llms/SKILL.md` | `.claude/skills/experienced-llms/SKILL.md` | Run `/reload-skills` to refresh in an active session |
-| **Cursor** | `~/.cursor/skills/experienced-llms/SKILL.md` | `.cursor/skills/experienced-llms/SKILL.md` | Also checks `~/.agents/skills/` |
-| **Windsurf** | `~/.codeium/windsurf/skills/experienced-llms/SKILL.md` | `.windsurf/skills/experienced-llms/SKILL.md` | Progressive disclosure via YAML frontmatter |
 
 > **Cross-platform paths:** `~` resolves to the current user's home directory on every OS:
 > - **Linux:** `/home/<user>/...`

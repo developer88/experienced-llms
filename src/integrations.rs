@@ -222,27 +222,6 @@ pub fn detect_agent_skill_dirs_in(
         });
     }
 
-    // 6. Cursor: ~/.cursor
-    let cursor_base = home.join(".cursor");
-    if cursor_base.is_dir() {
-        detected.push(DetectedAgentSkill {
-            name: "Cursor",
-            path: cursor_base.join("skills").join("experienced-llms"),
-        });
-    }
-
-    // 7. Windsurf / Codeium: ~/.codeium
-    let codeium_base = home.join(".codeium");
-    if codeium_base.is_dir() {
-        detected.push(DetectedAgentSkill {
-            name: "Windsurf",
-            path: codeium_base
-                .join("windsurf")
-                .join("skills")
-                .join("experienced-llms"),
-        });
-    }
-
     detected
 }
 
@@ -312,17 +291,6 @@ pub fn prompt_user_for_skill_dir() -> io::Result<Option<PathBuf>> {
             "Claude Code",
             home.join(".claude").join("skills").join("experienced-llms"),
         ),
-        (
-            "Cursor",
-            home.join(".cursor").join("skills").join("experienced-llms"),
-        ),
-        (
-            "Windsurf",
-            home.join(".codeium")
-                .join("windsurf")
-                .join("skills")
-                .join("experienced-llms"),
-        ),
     ];
 
     println!("\nWhere should the agent skill (SKILL.md) be installed?");
@@ -331,7 +299,7 @@ pub fn prompt_user_for_skill_dir() -> io::Result<Option<PathBuf>> {
         let tag = if is_detected { " [DETECTED]" } else { "" };
         println!("  [{}] {} ({}){}", i + 1, name, path.display(), tag);
     }
-    println!("  [8] Custom directory path");
+    println!("  [6] Custom directory path");
     println!("  [s] Skip skill installation");
 
     let default_idx = if !detected.is_empty() {
@@ -344,7 +312,7 @@ pub fn prompt_user_for_skill_dir() -> io::Result<Option<PathBuf>> {
         1
     };
 
-    print!("Select an option [1-8, s] (default: {}): ", default_idx);
+    print!("Select an option [1-6, s] (default: {}): ", default_idx);
     let _ = io::stdout().flush();
 
     let mut input = String::new();
@@ -357,9 +325,7 @@ pub fn prompt_user_for_skill_dir() -> io::Result<Option<PathBuf>> {
             "3" => Ok(Some(default_options[2].1.clone())),
             "4" => Ok(Some(default_options[3].1.clone())),
             "5" => Ok(Some(default_options[4].1.clone())),
-            "6" => Ok(Some(default_options[5].1.clone())),
-            "7" => Ok(Some(default_options[6].1.clone())),
-            "8" | "c" | "custom" => {
+            "6" | "c" | "custom" => {
                 print!("Enter custom directory path: ");
                 let _ = io::stdout().flush();
                 let mut custom = String::new();
@@ -489,7 +455,7 @@ pub fn install_antigravity(
 }
 
 /// Installs canonical agent skill into all detected agent environments (or default skill dir
-/// if none detected). Modifying workspace project files (CLAUDE.md, AGENTS.md, .cursorrules,
+/// if none detected). Modifying workspace project files (CLAUDE.md, AGENTS.md,
 /// copilot-instructions.md) has been completely discontinued.
 pub fn auto_detect_and_install_all(_workspace: Option<&Path>) -> Vec<String> {
     let mut results = Vec::new();

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.0.0] - 2026-12-19
+
+### Added
+- **Agent-Agnostic Adapter Architecture (`src/agents/`)**: Introduced `AgentAdapter` trait and registry with Google Antigravity adapter (`~/.gemini/config/hooks.json` for `SessionStart` + `Stop`).
+- **Automatic Zero-Regex Learning Loop (`_hook`)**: Hidden `experienced-llms _hook <session-start|stop> --agent <name>` command loads the full `EXPERIENCE.md` at session start and extracts only newly added typed `USER_INPUT` JSONL messages at stop into `pending_turns` (`0` LLM tokens in hook).
+- **Detached Background Consolidation**: Stop hooks and manual `log` calls spawn `experienced-llms consolidate` completely detached when consolidation is due on a new day.
+- **1-Day Moving Window & Hard-Delete Consolidation**: Purges `pending_turns` older than 24h before consolidation, sends remaining turns + active facts + `EXPERIENCE.md` to `llm_cmd` in one pass, synthesizes global cross-project facts, hard-deletes contradicted `obsolete_fact_ids`, atomically writes `EXPERIENCE.md`, and drops processed `pending_turns` only after the write succeeds.
+- **Error Log (`src/error_log.rs`)**: Timestamped `~/.experienced-llms/error.log` with size-cap rotation (`256 KiB`), surfaced by `experienced-llms doctor`.
+- **Upgraded `doctor` Diagnostics**: Added report-only GitHub release update check (graceful offline warning), >24h inactivity warning, `error.log` inspection, v2.0 migration check, and Antigravity hook verification.
+
+### Changed
+- **Minimal Configuration (`config.json`)**: Simplified `Config` to `max_experience_words` and `llm_cmd` (reading legacy `external_llm_cmd` as fallback via serde alias).
+- **Slim Cross-Platform Installers**: Rewrote `install.sh` and `install.ps1` without heavy ASCII animations while retaining SHA-256 verification and `PATH` setup across Windows, Linux, WSL, and macOS.
+
+### Removed
+- Removed **Cursor** and **Windsurf** integrations from CLI, code, docs, skill, and tests.
+
+---
+
 ## [1.2.2] - 2026-12-06
 
 ### Changed

@@ -5,7 +5,7 @@
 # Experienced LLMs
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Version: 1.2.2](https://img.shields.io/badge/Version-1.2.2-green.svg)](https://github.com/developer88/experienced-llms/releases)
+[![Version: 2.0.0](https://img.shields.io/badge/Version-2.0.0-green.svg)](https://github.com/developer88/experienced-llms/releases)
 [![AgenticSkills: S-Rank](https://img.shields.io/badge/AgenticSkills-Compliant-orange.svg)](https://agenticskills.io/methodology)
 
 Let's give AI a tool to learn from our feedback day to day. It does not replace `AGENTS.md`, nor Skills or MCPs, but significantly improves your local agents and makes them tailored to your personal workflows.
@@ -24,7 +24,7 @@ Experienced LLMs operates with a strict privacy guarantee and a clean 2-componen
    - Zero workspace pollution: No hidden dotfiles or config directories in project folders.
 
 2. **Injected Agent Instructions**:
-   - Lightweight skill instructions injected into your LLM agents (Antigravity, Pi, Codex, Copilot, Claude Code, Cursor, Windsurf).
+   - Lightweight skill instructions and lifecycle hooks injected into your LLM agents (Google Antigravity in v2.0 PoC; future adapters for Pi, Codex, Copilot, Claude Code).
    - Directs the agent to consult `EXPERIENCE.md` on startup and log corrections or workflow preferences during development.
 
 ---
@@ -43,7 +43,7 @@ For detailed architecture diagrams and design specifications, see [System Archit
 
 ### 1. Install Skill via Skills CLI (Any AI Agent)
 
-Install the operational memory skill globally across your coding agents (Antigravity, Claude Code, Cursor, Copilot, Cline, Roo Code, etc.) with a single command:
+Install the operational memory skill globally across your coding agents (Antigravity, Claude Code, Copilot, Codex, Pi, etc.) with a single command:
 
 ```bash
 npx skills add developer88/experienced-llms -g -y
@@ -112,7 +112,7 @@ experienced-llms consolidate --llm "agy -p --disable-slash-commands --model gemi
 
 ### 4. Initialize & Configure Agent Skill Directory
 ```bash
-# Interactive initialization (autodetects Antigravity, Pi, Codex, Copilot, Claude Code, Cursor, Windsurf)
+# Interactive initialization (autodetects Antigravity, Pi, Codex, Copilot, Claude Code; installs Antigravity hooks)
 experienced-llms init
 
 # Or explicitly specify agent skill directory:

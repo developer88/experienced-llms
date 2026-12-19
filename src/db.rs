@@ -3,10 +3,35 @@ use std::fs;
 use std::path::Path;
 
 use crate::config;
-use crate::models::{ConsolidationAudit, FactCategory, MemoryFact, ParseEnumError};
+use crate::models::{
+    ConsolidationAudit, FactCategory, MemoryFact, ParseEnumError, PendingTurn, SessionCursor,
+};
+use crate::time_util;
 
 pub const BASELINE_VERSION: &str = "001_1_0_0rc3_baseline";
+pub const V2_PENDING_TURNS_VERSION: &str = "002_v2_pending_turns";
+pub const PENDING_TURNS_WINDOW_SECS: i64 = 24 * 60 * 60;
 pub const BASELINE_SCHEMA_SQL: &str = include_str!("../schema.sql");
+
+const V2_MIGRATION_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS pending_turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_turns_created_at ON pending_turns(created_at);
+
+CREATE TABLE IF NOT EXISTS session_cursors (
+    session_id TEXT PRIMARY KEY,
+    agent TEXT NOT NULL,
+    transcript_path TEXT NOT NULL,
+    last_line INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+"#;
 
 /// Open a SQLite connection with standard WAL mode, busy timeout, and foreign keys.
 pub fn get_connection(db_path: Option<&Path>) -> Result<Connection> {
@@ -77,6 +102,17 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         }
     }
 
+    // 3. Apply v2.0 pending_turns + session_cursors migration
+    let mut v2_stmt = conn.prepare("SELECT 1 FROM schema_migrations WHERE version = ?")?;
+    let v2_applied = v2_stmt.exists([V2_PENDING_TURNS_VERSION])?;
+    if !v2_applied {
+        conn.execute_batch(V2_MIGRATION_SQL)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
+            [V2_PENDING_TURNS_VERSION],
+        )?;
+    }
+
     Ok(())
 }
 
@@ -93,6 +129,17 @@ pub fn insert_session(
          ON CONFLICT(id) DO UPDATE SET raw_path=excluded.raw_path;",
         params![session_id, source, raw_path],
     )?;
+    // 3. Apply v2.0 pending_turns + session_cursors migration
+    let mut v2_stmt = conn.prepare("SELECT 1 FROM schema_migrations WHERE version = ?")?;
+    let v2_applied = v2_stmt.exists([V2_PENDING_TURNS_VERSION])?;
+    if !v2_applied {
+        conn.execute_batch(V2_MIGRATION_SQL)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
+            [V2_PENDING_TURNS_VERSION],
+        )?;
+    }
+
     Ok(())
 }
 
@@ -126,6 +173,17 @@ pub fn supersede_fact(conn: &Connection, old_fact_id: i64, new_fact_id: i64) -> 
          WHERE id = ?;",
         params![new_fact_id, old_fact_id],
     )?;
+    // 3. Apply v2.0 pending_turns + session_cursors migration
+    let mut v2_stmt = conn.prepare("SELECT 1 FROM schema_migrations WHERE version = ?")?;
+    let v2_applied = v2_stmt.exists([V2_PENDING_TURNS_VERSION])?;
+    if !v2_applied {
+        conn.execute_batch(V2_MIGRATION_SQL)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
+            [V2_PENDING_TURNS_VERSION],
+        )?;
+    }
+
     Ok(())
 }
 
@@ -359,6 +417,17 @@ pub fn bump_fact_duplicate(conn: &Connection, id: i64, new_reason: Option<&str>)
          WHERE id = ?1;",
         params![id, clean_reason],
     )?;
+    // 3. Apply v2.0 pending_turns + session_cursors migration
+    let mut v2_stmt = conn.prepare("SELECT 1 FROM schema_migrations WHERE version = ?")?;
+    let v2_applied = v2_stmt.exists([V2_PENDING_TURNS_VERSION])?;
+    if !v2_applied {
+        conn.execute_batch(V2_MIGRATION_SQL)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
+            [V2_PENDING_TURNS_VERSION],
+        )?;
+    }
+
     Ok(())
 }
 
@@ -442,6 +511,176 @@ pub fn archive_stale_facts(conn: &Connection, max_age_days: i64) -> Result<usize
     )
 }
 
+/// Hard-delete facts by ID from `memory_facts` (as if they never happened).
+pub fn hard_delete_facts(conn: &Connection, fact_ids: &[i64]) -> Result<usize> {
+    if fact_ids.is_empty() {
+        return Ok(0);
+    }
+    let placeholders = fact_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!("DELETE FROM memory_facts WHERE id IN ({});", placeholders);
+    conn.execute(&sql, rusqlite::params_from_iter(fact_ids.iter()))
+}
+
+/// Insert a single raw user message into `pending_turns`.
+pub fn insert_pending_turn(
+    conn: &Connection,
+    session_id: &str,
+    agent: &str,
+    content: &str,
+    created_at: Option<&str>,
+) -> Result<i64> {
+    let ts = created_at
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(time_util::now_rfc3339_utc);
+    conn.execute(
+        "INSERT INTO pending_turns (session_id, agent, content, created_at) VALUES (?1, ?2, ?3, ?4);",
+        params![session_id, agent, content, ts],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Insert multiple raw user messages into `pending_turns` inside a single transaction.
+pub fn insert_pending_turns(
+    conn: &mut Connection,
+    session_id: &str,
+    agent: &str,
+    contents: &[String],
+    created_at: Option<&str>,
+) -> Result<usize> {
+    if contents.is_empty() {
+        return Ok(0);
+    }
+    let ts = created_at
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(time_util::now_rfc3339_utc);
+    let tx = conn.transaction()?;
+    let mut inserted = 0usize;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO pending_turns (session_id, agent, content, created_at) VALUES (?1, ?2, ?3, ?4);",
+        )?;
+        for content in contents {
+            let trimmed = content.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            stmt.execute(params![session_id, agent, trimmed, ts])?;
+            inserted += 1;
+        }
+    }
+    tx.commit()?;
+    Ok(inserted)
+}
+
+/// Fetch all staged user turns ordered oldest-first.
+pub fn get_pending_turns(conn: &Connection) -> Result<Vec<PendingTurn>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, agent, content, created_at FROM pending_turns ORDER BY id ASC;",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(PendingTurn {
+            id: row.get("id")?,
+            session_id: row.get("session_id")?,
+            agent: row.get("agent")?,
+            content: row.get("content")?,
+            created_at: row.get("created_at")?,
+        })
+    })?;
+    let mut turns = Vec::new();
+    for r in rows {
+        turns.push(r?);
+    }
+    Ok(turns)
+}
+
+/// Purge `pending_turns` older than `max_age_secs` relative to `now_unix` (default: 24h).
+pub fn purge_stale_pending_turns_at(
+    conn: &Connection,
+    max_age_secs: i64,
+    now_unix: i64,
+) -> Result<usize> {
+    let cutoff = time_util::format_rfc3339_utc(now_unix - max_age_secs.max(0));
+    conn.execute(
+        "DELETE FROM pending_turns WHERE datetime(created_at) < datetime(?1);",
+        params![cutoff],
+    )
+}
+
+/// Purge `pending_turns` older than `max_age_secs` using current UTC clock.
+pub fn purge_stale_pending_turns(conn: &Connection, max_age_secs: i64) -> Result<usize> {
+    purge_stale_pending_turns_at(conn, max_age_secs, time_util::now_unix_secs())
+}
+
+/// Delete specific processed `pending_turns` rows by ID.
+pub fn delete_pending_turns_by_ids(conn: &Connection, turn_ids: &[i64]) -> Result<usize> {
+    if turn_ids.is_empty() {
+        return Ok(0);
+    }
+    let placeholders = turn_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!("DELETE FROM pending_turns WHERE id IN ({});", placeholders);
+    conn.execute(&sql, rusqlite::params_from_iter(turn_ids.iter()))
+}
+
+/// Retrieve the stored transcript read cursor for `session_id`.
+pub fn get_session_cursor(conn: &Connection, session_id: &str) -> Result<Option<SessionCursor>> {
+    let mut stmt = conn.prepare(
+        "SELECT session_id, agent, transcript_path, last_line, updated_at \
+         FROM session_cursors WHERE session_id = ?1;",
+    )?;
+    let mut rows = stmt.query_map(params![session_id], |row| {
+        let last_line_i64: i64 = row.get("last_line")?;
+        Ok(SessionCursor {
+            session_id: row.get("session_id")?,
+            agent: row.get("agent")?,
+            transcript_path: row.get("transcript_path")?,
+            last_line: last_line_i64.max(0) as usize,
+            updated_at: row.get("updated_at")?,
+        })
+    })?;
+    match rows.next() {
+        Some(r) => Ok(Some(r?)),
+        None => Ok(None),
+    }
+}
+
+/// Insert or update a transcript read cursor for `session_id`.
+pub fn upsert_session_cursor(
+    conn: &Connection,
+    session_id: &str,
+    agent: &str,
+    transcript_path: &str,
+    last_line: usize,
+) -> Result<()> {
+    let now = time_util::now_rfc3339_utc();
+    conn.execute(
+        "INSERT INTO session_cursors (session_id, agent, transcript_path, last_line, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT(session_id) DO UPDATE SET \
+             agent = excluded.agent, \
+             transcript_path = excluded.transcript_path, \
+             last_line = excluded.last_line, \
+             updated_at = excluded.updated_at;",
+        params![session_id, agent, transcript_path, last_line as i64, now],
+    )?;
+    Ok(())
+}
+
+/// Returns the most recent timestamp across `pending_turns`, `memory_facts`, and `consolidations`,
+/// normalized as SQLite UTC `YYYY-MM-DD HH:MM:SS` if any row exists.
+pub fn get_last_activity_timestamp(conn: &Connection) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT MAX(ts) FROM (
+            SELECT MAX(datetime(created_at)) AS ts FROM pending_turns
+            UNION ALL
+            SELECT MAX(datetime(updated_at)) AS ts FROM memory_facts
+            UNION ALL
+            SELECT MAX(datetime(consolidated_at)) AS ts FROM consolidations
+        );",
+        [],
+        |row| row.get::<_, Option<String>>(0),
+    )
+}
+
 fn row_to_fact(row: &rusqlite::Row) -> Result<MemoryFact> {
     let category_str: String = row.get("category")?;
     let status_str: String = row.get("status")?;
@@ -499,5 +738,57 @@ mod tests {
         )
         .unwrap();
         assert!(dup.is_some());
+    }
+
+    #[test]
+    fn test_pending_turns_one_day_purge_and_cursor() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+
+        let now = 1_760_000_000i64;
+        let old_ts = time_util::format_rfc3339_utc(now - PENDING_TURNS_WINDOW_SECS - 60);
+        let fresh_ts = time_util::format_rfc3339_utc(now - 3600);
+
+        insert_pending_turn(&conn, "s1", "antigravity", "old turn", Some(&old_ts)).unwrap();
+        let fresh_id =
+            insert_pending_turn(&conn, "s1", "antigravity", "fresh turn", Some(&fresh_ts)).unwrap();
+
+        let purged = purge_stale_pending_turns_at(&conn, PENDING_TURNS_WINDOW_SECS, now).unwrap();
+        assert_eq!(purged, 1);
+
+        let remaining = get_pending_turns(&conn).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, fresh_id);
+        assert_eq!(remaining[0].content, "fresh turn");
+
+        let deleted = delete_pending_turns_by_ids(&conn, &[fresh_id]).unwrap();
+        assert_eq!(deleted, 1);
+        assert!(get_pending_turns(&conn).unwrap().is_empty());
+
+        upsert_session_cursor(&conn, "s1", "antigravity", "/tmp/t.jsonl", 42).unwrap();
+        let cur = get_session_cursor(&conn, "s1").unwrap().unwrap();
+        assert_eq!(cur.last_line, 42);
+        assert_eq!(cur.agent, "antigravity");
+    }
+
+    #[test]
+    fn test_hard_delete_facts_removes_rows_completely() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let id1 = insert_fact(
+            &conn,
+            &MemoryFact::new(FactCategory::UserPreference, "Use A"),
+        )
+        .unwrap();
+        let id2 = insert_fact(
+            &conn,
+            &MemoryFact::new(FactCategory::UserPreference, "Use B"),
+        )
+        .unwrap();
+
+        let deleted = hard_delete_facts(&conn, &[id1]).unwrap();
+        assert_eq!(deleted, 1);
+        assert!(get_fact_by_id(&conn, id1).unwrap().is_none());
+        assert!(get_fact_by_id(&conn, id2).unwrap().is_some());
     }
 }

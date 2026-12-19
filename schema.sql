@@ -43,3 +43,23 @@ CREATE TABLE IF NOT EXISTS consolidations (
     facts_superseded INTEGER NOT NULL,
     summary_of_changes TEXT
 );
+
+-- 5. Pending User Turns (v2.0 staging table — 1-day moving window)
+CREATE TABLE IF NOT EXISTS pending_turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_turns_created_at ON pending_turns(created_at);
+
+-- 6. Transcript Read Cursors (v2.0 — prevents re-reading old transcript lines)
+CREATE TABLE IF NOT EXISTS session_cursors (
+    session_id TEXT PRIMARY KEY,
+    agent TEXT NOT NULL,
+    transcript_path TEXT NOT NULL,
+    last_line INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);

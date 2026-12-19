@@ -78,39 +78,36 @@ JSON
 EOF
 chmod +x "${MOCK_LLM_SCRIPT}"
 
-# 2a. Verify log fails hard when auto-consolidation lacks an LLM command
-set +e
-LOG_FAIL_OUT="$("${BIN}" log "Failing rule" 2>&1)"
-LOG_FAIL_EXIT=$?
-set -e
+# 2a. Verify log returns immediately (non-blocking detached background consolidate)
+LOG_FAST_OUT="$("${BIN}" log "Non-blocking rule" 2>&1)"
+LOG_FAST_EXIT=$?
 
-if [ "${LOG_FAIL_EXIT}" -eq 0 ]; then
-    echo "[-] FAILED: 'log' should have failed hard when auto-consolidation lacks an LLM command!"
+if [ "${LOG_FAST_EXIT}" -ne 0 ]; then
+    echo "[-] FAILED: v2.0 'log' should return 0 immediately even without LLM configured!"
+    echo "    ${LOG_FAST_OUT}"
     exit 1
 fi
-if echo "${LOG_FAIL_OUT}" | grep -qi "Auto-consolidation requires an LLM CLI"; then
-    echo "[✔] Step 2a PASSED: 'log' failed hard with controlled error message."
-else
-    echo "[-] FAILED: Unexpected error message when no LLM provided to log:"
-    echo "    ${LOG_FAIL_OUT}"
-    exit 1
-fi
+echo "[✔] Step 2a PASSED: 'log' returned immediately without blocking."
 
-# 2b. Configure LLM command via new 'config --llm' command
+# 2b. Configure LLM command via 'config --llm' command
 "${BIN}" config --llm "bash ${MOCK_LLM_SCRIPT}"
 
-# 2c. Now log succeeds and auto-consolidates
+# 2c. Log heuristics and run explicit consolidation
 "${BIN}" log "Always run cargo test in WSL" \
     --category user_preference \
     --scope rust \
-    --reason "Windows environment lacks cargo toolchain"
+    --reason "Windows environment lacks cargo toolchain" \
+    --no-consolidate
 
 "${BIN}" log "Always verify .env is in .gitignore before commit" \
     --category defensive_heuristic \
     --scope security \
-    --reason "Prevent API secret leaks"
+    --reason "Prevent API secret leaks" \
+    --no-consolidate
 
-echo "[✔] Step 2 PASSED: Configured LLM, logged 2 heuristics, and verified auto-consolidation."
+"${BIN}" consolidate
+
+echo "[✔] Step 2 PASSED: Configured LLM, logged 2 heuristics, and verified consolidation."
 
 # ------------------------------------------------------------------------------
 # Step 3: Inspect Status & Verify Pending State
@@ -366,13 +363,21 @@ if ! echo "${INVALID_CAT_OUT}" | grep -qi "Invalid --category"; then
 fi
 
 DOCTOR_OUT="$("${BIN}" doctor)"
-if ! echo "${DOCTOR_OUT}" | grep -q "Status: HEALTHY"; then
-    echo "[-] FAILED: doctor did not report Status: HEALTHY"
+if ! echo "${DOCTOR_OUT}" | grep -q "=== Experienced LLMs Doctor ===" || \
+   ! echo "${DOCTOR_OUT}" | grep -q "Activity Window" || \
+   ! echo "${DOCTOR_OUT}" | grep -q "Error Log" || \
+   ! echo "${DOCTOR_OUT}" | grep -q "Updates"; then
+    echo "[-] FAILED: doctor missing expected v2.0 diagnostic sections"
+    echo "${DOCTOR_OUT}"
+    exit 1
+fi
+if echo "${DOCTOR_OUT}" | grep -q "Status: UNHEALTHY"; then
+    echo "[-] FAILED: doctor reported UNHEALTHY"
     echo "${DOCTOR_OUT}"
     exit 1
 fi
 
-echo "[✔] Step 10 PASSED: config --show, invalid --category rejection, and doctor verified."
+echo "[✔] Step 10 PASSED: config --show, invalid --category rejection, and v2.0 doctor verified."
 
 # ------------------------------------------------------------------------------
 # Step 11: Fact Lifecycle Management (facts list/search/edit/verify/supersede/delete)
@@ -453,12 +458,12 @@ fi
 echo "[✔] Step 12 PASSED: Smart markdown-preserving truncation verified."
 
 # ------------------------------------------------------------------------------
-# Step 13: Cost Controls, --force, Scoped Render, and 7-Agent Integrate Targets
+# Step 13: --no-consolidate, --force, Scoped Render, v2.0 _hook, and 5-Agent Integrate
 # ------------------------------------------------------------------------------
 echo ""
-echo "--- [Step 13] Verifying --no-consolidate, --auto-consolidate, --min-pending, --force, --scope, and 7-agent integrate ---"
+echo "--- [Step 13] Verifying --no-consolidate, --force, scoped render, _hook, and 5-agent integrate ---"
 
-"${BIN}" config --auto-consolidate false --min-pending 3 --show | grep -q "Auto Consolidate:     false"
+"${BIN}" config --max-words 900 --show | grep -q "Max Experience Words: 900"
 "${BIN}" log "Scoped rust test rule" --scope rust --no-consolidate > /dev/null
 "${BIN}" log "Scoped rails test rule" --scope rails --no-consolidate > /dev/null
 
@@ -485,13 +490,32 @@ EOF
 chmod +x "${MOCK_FORCE_SCRIPT}"
 "${BIN}" consolidate --force --llm "bash ${MOCK_FORCE_SCRIPT}" > /dev/null
 
-# Verify integrate supports all 7 targets in isolated HOME
-for agent_target in antigravity pi codex copilot claude cursor windsurf; do
+# Verify _hook session-start and _hook stop
+HOOK_START="$("${BIN}" _hook session-start --agent antigravity)"
+if ! echo "${HOOK_START}" | grep -q "injectSteps"; then
+    echo "[-] FAILED: _hook session-start did not return injectSteps JSON"
+    exit 1
+fi
+
+FAKE_TRANSCRIPT="${ACCEPT_DIR}/fake_transcript.jsonl"
+printf '{"type":"USER_INPUT","content":"Acceptance hook turn"}\n{"type":"GENERIC","content":"ignored"}\n' > "${FAKE_TRANSCRIPT}"
+HOOK_STOP="$(printf '{"conversationId":"accept-1","transcriptPath":"%s","hookEventName":"Stop"}' "${FAKE_TRANSCRIPT}" | "${BIN}" _hook stop --agent antigravity)"
+if [ "${HOOK_STOP}" != '{"decision":"stop"}' ]; then
+    echo "[-] FAILED: _hook stop returned unexpected output: ${HOOK_STOP}"
+    exit 1
+fi
+if ! "${BIN}" status | grep -q "Pending User Turns (24h window): 1"; then
+    echo "[-] FAILED: status did not report 1 pending user turn after _hook stop"
+    exit 1
+fi
+
+# Verify integrate supports all 5 targets in isolated HOME
+for agent_target in antigravity pi codex copilot claude; do
     "${BIN}" integrate --target "${agent_target}" > /dev/null
 done
 
-"${BIN}" config --auto-consolidate true --min-pending 1 > /dev/null
-echo "[✔] Step 13 PASSED: Cost controls, --force, scoped render, and all 7 agent integrate targets verified."
+"${BIN}" config --max-words 1200 > /dev/null
+echo "[✔] Step 13 PASSED: --no-consolidate, --force, scoped render, _hook, and 5-agent integrate verified."
 
 echo ""
 echo "================================================================="

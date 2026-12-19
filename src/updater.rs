@@ -176,7 +176,12 @@ pub fn check_for_updates(
         }
     };
 
-    let resp = match ureq::get(&url)
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(3))
+        .timeout_read(std::time::Duration::from_secs(5))
+        .build();
+    let resp = match agent
+        .get(&url)
         .set(
             "User-Agent",
             &format!("experienced-llms/{}", env!("CARGO_PKG_VERSION")),

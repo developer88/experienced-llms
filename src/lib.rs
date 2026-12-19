@@ -1,9 +1,11 @@
+pub mod agents;
 pub mod autoconsolidate;
 pub mod cli;
 pub mod config;
 pub mod consolidator;
 pub mod db;
 pub mod doctor;
+pub mod error_log;
 pub mod facts_cmd;
 pub mod integrations;
 pub mod intraday;

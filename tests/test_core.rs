@@ -108,7 +108,10 @@ fn test_db_initialization_and_migrations() {
         .flatten()
         .collect();
 
-    assert_eq!(versions, vec![db::BASELINE_VERSION]);
+    assert_eq!(
+        versions,
+        vec![db::BASELINE_VERSION, db::V2_PENDING_TURNS_VERSION]
+    );
 
     // 2. Verify idempotency
     assert!(db::run_migrations(&conn).is_ok());

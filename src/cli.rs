@@ -2,11 +2,13 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use crate::agents;
 use crate::autoconsolidate;
 use crate::config;
 use crate::consolidator;
 use crate::db;
 use crate::doctor;
+use crate::error_log;
 use crate::facts_cmd;
 use crate::integrations;
 use crate::intraday;
@@ -74,10 +76,10 @@ pub enum Commands {
     /// Run diagnostic checks on environment, config, SQLite, LLM CLI, and skill sync
     Doctor,
 
-    /// Install instructions into AI agents (antigravity, pi, codex, copilot, claude, cursor, windsurf, all)
+    /// Install instructions into AI agents (antigravity, pi, codex, copilot, claude, all)
     #[command(hide = true)]
     Integrate {
-        /// Target agent (antigravity, pi, codex, copilot, claude, cursor, windsurf, skill, all)
+        /// Target agent (antigravity, pi, codex, copilot, claude, skill, all)
         #[arg(short = 't', long = "target", default_value = "all")]
         target: String,
 
@@ -109,9 +111,9 @@ pub enum Commands {
         yes: bool,
     },
 
-    /// View or adjust configuration (LLM CLI command, max words, skill dir)
+    /// View or adjust configuration (LLM CLI command, max words)
     Config {
-        /// Set or update the LLM CLI command (e.g. 'agy', 'claude -p', 'ollama run mistral')
+        /// Set or update the LLM CLI command (e.g. 'agy -p --disable-slash-commands --model gemini-helium-low', 'claude -p', 'ollama run mistral')
         #[arg(long = "llm")]
         llm: Option<String>,
 
@@ -122,18 +124,6 @@ pub enum Commands {
         /// Override maximum words ceiling for EXPERIENCE.md
         #[arg(long = "max-words")]
         max_words: Option<usize>,
-
-        /// Configure target directory for agent skill (SKILL.md)
-        #[arg(long = "skill-dir")]
-        skill_dir: Option<PathBuf>,
-
-        /// Enable or disable automatic daily consolidation on log (true|false)
-        #[arg(long = "auto-consolidate")]
-        auto_consolidate: Option<bool>,
-
-        /// Minimum pending facts required before auto-consolidation triggers
-        #[arg(long = "min-pending")]
-        min_pending: Option<usize>,
 
         /// Display current configuration values
         #[arg(long = "show")]
@@ -178,6 +168,17 @@ pub enum Commands {
     Facts {
         #[command(subcommand)]
         action: FactsAction,
+    },
+
+    /// Hidden internal hook entrypoint invoked by agent lifecycle hooks
+    #[command(name = "_hook", hide = true)]
+    Hook {
+        /// Lifecycle event name: session-start or stop
+        event: String,
+
+        /// Agent adapter identifier (e.g. antigravity)
+        #[arg(long = "agent")]
+        agent: String,
     },
 }
 
@@ -286,10 +287,31 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             config::ensure_llm_cmd_with_prompt(yes, llm.as_deref())?;
             db::init_db(db_path.as_deref())?;
             let (count, _) = renderer::rebuild_master_experience(db_path.as_deref(), None)?;
-            println!(
-                "Initialized Experienced LLMs at: {}",
-                config::get_experienced_home().display()
-            );
+
+            // Install agent hooks only when not scoped to a custom --skill-dir and when
+            // EXPERIENCED_LLMS_HOME isn't redirected outside the current user's HOME.
+            let exp_home = config::get_experienced_home();
+            let user_home = dirs::home_dir();
+            let safe_to_install_hooks = skill_dir.is_none()
+                && match (std::env::var_os("EXPERIENCED_LLMS_HOME"), &user_home) {
+                    (None, Some(_)) => true,
+                    (Some(_), Some(uh)) => exp_home.starts_with(uh),
+                    _ => false,
+                };
+            if safe_to_install_hooks {
+                for adapter in agents::all_adapters() {
+                    match adapter.install_hooks() {
+                        Ok(()) => println!("[+] Installed {} lifecycle hooks.", adapter.id()),
+                        Err(e) => {
+                            let msg = format!("Failed to install {} hooks: {}", adapter.id(), e);
+                            error_log::log_error("init:hooks", &msg);
+                            eprintln!("[!] {}", msg);
+                        }
+                    }
+                }
+            }
+
+            println!("Initialized Experienced LLMs at: {}", exp_home.display());
             println!("Rendered active experience with {} facts.", count);
         }
 
@@ -297,25 +319,22 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             llm,
             clear_llm,
             max_words,
-            skill_dir,
-            auto_consolidate,
-            min_pending,
             show,
         } => {
             let mut cfg = config::load_config();
             let mut mutated = false;
 
             if clear_llm {
-                cfg.external_llm_cmd = None;
+                cfg.llm_cmd = None;
                 mutated = true;
                 println!("[✓] Cleared LLM CLI command (set to null).");
             } else if let Some(cmd) = llm {
                 let trimmed = cmd.trim();
                 if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
-                    cfg.external_llm_cmd = None;
+                    cfg.llm_cmd = None;
                     println!("[✓] Cleared LLM CLI command (set to null).");
                 } else {
-                    cfg.external_llm_cmd = Some(trimmed.to_string());
+                    cfg.llm_cmd = Some(trimmed.to_string());
                     println!("[✓] Configured LLM CLI command: \"{}\"", trimmed);
                 }
                 mutated = true;
@@ -327,47 +346,17 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                 println!("[✓] Updated max experience words: {}", mw);
             }
 
-            if let Some(sd) = skill_dir {
-                cfg.skill_dir = Some(sd.to_string_lossy().to_string());
-                mutated = true;
-                println!("[✓] Updated skill directory: {}", sd.display());
-            }
-
-            if let Some(ac) = auto_consolidate {
-                cfg.auto_consolidate = ac;
-                mutated = true;
-                println!("[✓] Updated auto_consolidate: {}", ac);
-            }
-
-            if let Some(mp) = min_pending {
-                cfg.min_pending_for_autoconsolidate = mp.max(1);
-                mutated = true;
-                println!(
-                    "[✓] Updated min_pending_for_autoconsolidate: {}",
-                    cfg.min_pending_for_autoconsolidate
-                );
-            }
-
             if mutated {
                 config::save_config(&cfg)?;
             }
             if !mutated || show {
                 let cfg_file = config::get_config_file();
                 println!("Experienced LLMs Configuration ({}):", cfg_file.display());
-                match &cfg.external_llm_cmd {
+                match &cfg.llm_cmd {
                     Some(cmd) => println!("  LLM CLI Command:      {}", cmd),
                     None => println!("  LLM CLI Command:      (None / null) -> consolidation will fail hard until configured"),
                 }
                 println!("  Max Experience Words: {}", cfg.max_experience_words);
-                println!("  Auto Consolidate:     {}", cfg.auto_consolidate);
-                println!(
-                    "  Min Pending Facts:    {}",
-                    cfg.min_pending_for_autoconsolidate
-                );
-                let skill_dir_str = config::get_configured_skill_dir()
-                    .map(|d| d.display().to_string())
-                    .unwrap_or_else(|| "(Default autodetection)".to_string());
-                println!("  Skill Directory:      {}", skill_dir_str);
 
                 let legacy_keys = config::find_legacy_config_keys(&cfg_file);
                 if !legacy_keys.is_empty() {
@@ -429,12 +418,26 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                 fact.rule_statement
             );
 
-            // Auto-consolidation: check if previous consolidation was on a previous day
-            // Fails hard if auto-consolidation is needed and cannot complete
+            // Detached background consolidation trigger if previous consolidation was on a previous day
             if !no_consolidate {
-                if let Err(err) = autoconsolidate::check_and_run_autoconsolidation(None, None) {
-                    eprintln!("[-] {}", err);
-                    std::process::exit(1);
+                let home = config::get_experienced_home();
+                let db_path = config::get_db_path();
+                if let Ok(conn) = db::get_connection(Some(&db_path)) {
+                    let should_run = autoconsolidate::should_autoconsolidate(
+                        &conn,
+                        crate::time_util::today_utc(),
+                    )
+                    .unwrap_or(false);
+                    let has_lock = autoconsolidate::get_lock_status(&home).is_some();
+                    if should_run && !has_lock {
+                        if let Err(err) = agents::spawn_consolidate_detached() {
+                            error_log::append_error(
+                                &home,
+                                "log:spawn_consolidate",
+                                &err.to_string(),
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -492,7 +495,7 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             );
 
             let cfg = config::load_config();
-            match &cfg.external_llm_cmd {
+            match &cfg.llm_cmd {
                 Some(cmd) => println!("LLM CLI Command: {}", cmd),
                 None => println!("LLM CLI Command: (None / null) -> consolidation will fail hard until configured"),
             }
@@ -518,16 +521,10 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                     let pending_count = db::get_pending_facts(&conn, None)
                         .map(|v| v.len())
                         .unwrap_or(0);
-                    println!(
-                        "Pending Facts: {} (auto-consolidate: {}, min pending: {})",
-                        pending_count,
-                        if cfg.auto_consolidate {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        },
-                        cfg.min_pending_for_autoconsolidate
-                    );
+                    let pending_turns_count =
+                        db::get_pending_turns(&conn).map(|v| v.len()).unwrap_or(0);
+                    println!("Pending Facts: {}", pending_count);
+                    println!("Pending User Turns (24h window): {}", pending_turns_count);
 
                     let facts = db::get_active_facts(&conn, None).unwrap_or_default();
 
@@ -601,20 +598,6 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                     let msg = integrations::install_antigravity(Some(&dir))?;
                     println!("[+] {}", msg);
                 }
-                "cursor" => {
-                    let dir = home.join(".cursor").join("skills").join("experienced-llms");
-                    let msg = integrations::install_antigravity(Some(&dir))?;
-                    println!("[+] {}", msg);
-                }
-                "windsurf" => {
-                    let dir = home
-                        .join(".codeium")
-                        .join("windsurf")
-                        .join("skills")
-                        .join("experienced-llms");
-                    let msg = integrations::install_antigravity(Some(&dir))?;
-                    println!("[+] {}", msg);
-                }
                 "skill" | "all" => {
                     let results = integrations::auto_detect_and_install_all(None);
                     for res in results {
@@ -638,7 +621,9 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             let client = match llm_client::get_llm_client(llm.as_deref()) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("[-] Consolidation aborted without mutating facts: {}", e);
+                    let msg = format!("Consolidation aborted without mutating facts: {}", e);
+                    error_log::log_error("consolidate", &msg);
+                    eprintln!("[-] {}", msg);
                     std::process::exit(1);
                 }
             };
@@ -672,7 +657,9 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                     println!("[✓] Summary: {}", summary);
                 }
                 Err(e) => {
-                    eprintln!("[-] Consolidation aborted without mutating facts: {}", e);
+                    let msg = format!("Consolidation aborted without mutating facts: {}", e);
+                    error_log::log_error("consolidate", &msg);
+                    eprintln!("[-] {}", msg);
                     std::process::exit(1);
                 }
             }
@@ -680,6 +667,26 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
 
         Commands::Facts { action } => {
             facts_cmd::handle_facts_command(action)?;
+        }
+
+        Commands::Hook { event, agent } => {
+            use std::io::Read;
+            let output = match event.trim().to_ascii_lowercase().as_str() {
+                "session-start" | "session_start" => agents::handle_hook_session_start(&agent),
+                "stop" => {
+                    let mut stdin_buf = String::new();
+                    let _ = std::io::stdin().read_to_string(&mut stdin_buf);
+                    agents::handle_hook_stop(&agent, &stdin_buf)
+                }
+                other => {
+                    error_log::log_error(
+                        &format!("hook:{}:{}", agent, other),
+                        &format!("Unknown hook event '{}'", other),
+                    );
+                    "{}".to_string()
+                }
+            };
+            println!("{}", output);
         }
     }
 

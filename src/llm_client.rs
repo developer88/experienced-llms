@@ -317,7 +317,7 @@ pub fn get_llm_client(
     }
 
     let cfg = config::load_config();
-    if let Some(ref configured_cmd) = cfg.external_llm_cmd {
+    if let Some(ref configured_cmd) = cfg.llm_cmd {
         let trimmed = configured_cmd.trim();
         if !trimmed.is_empty() {
             let actual_cmd = trimmed.strip_prefix("cmd:").unwrap_or(trimmed);

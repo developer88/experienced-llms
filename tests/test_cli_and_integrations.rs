@@ -85,23 +85,35 @@ fn test_log_fails_hard_when_no_llm_cmd_configured() {
         .expect("Failed to run init");
     assert!(init_out.status.success());
 
-    // 2. Call log: since it's the first log and no LLM is configured, it must fail hard
+    // 2. Call log in v2.0: returns immediately (spawns detached background consolidate)
+    // and records failure in error.log rather than blocking the caller.
     let log_out = Command::new(exe)
         .env("EXPERIENCED_LLMS_HOME", &home)
         .args([
             "log",
-            "Failing rule due to missing LLM",
+            "Rule logged without blocking",
             "--category",
             "user_preference",
         ])
         .output()
         .expect("Failed to run log");
     assert!(
-        !log_out.status.success(),
-        "log must fail hard when auto-consolidation has no LLM CLI"
+        log_out.status.success(),
+        "v2.0 log must return immediately even if background consolidate fails"
     );
-    let err_str = String::from_utf8_lossy(&log_out.stderr);
-    assert!(err_str.contains("Auto-consolidation requires an LLM CLI"));
+
+    // Explicit consolidate still fails hard when no LLM is configured
+    let cons_out = Command::new(exe)
+        .env("EXPERIENCED_LLMS_HOME", &home)
+        .arg("consolidate")
+        .output()
+        .expect("Failed to run consolidate");
+    assert!(
+        !cons_out.status.success(),
+        "consolidate must fail hard when no LLM CLI is configured"
+    );
+    let err_str = String::from_utf8_lossy(&cons_out.stderr);
+    assert!(err_str.contains("No external LLM CLI command configured"));
     assert!(err_str.contains("experienced-llms config --llm"));
 
     // 3. Configure LLM command via config CLI command
@@ -397,7 +409,7 @@ fn test_skill_packaging_and_compliance() {
     let ver_caps = ver_re
         .captures(frontmatter)
         .expect("Missing 'version' in YAML frontmatter");
-    assert_eq!(ver_caps[1].trim(), "1.2.2");
+    assert_eq!(ver_caps[1].trim(), env!("CARGO_PKG_VERSION"));
 
     // 4. Author
     let author_re = regex::Regex::new(r"(?m)^author:\s*(.+)$").unwrap();
@@ -721,6 +733,7 @@ fn test_doctor_warns_on_bare_agy_and_stale_skill_backups() {
     let doc_warn = Command::new(exe)
         .args(["doctor"])
         .env("EXPERIENCED_LLMS_HOME", dir.path())
+        .env("EXPERIENCED_LLMS_SKILL_DIR", &skill_dir)
         .output()
         .expect("doctor with warnings");
     let out_warn = String::from_utf8_lossy(&doc_warn.stdout);
@@ -752,21 +765,23 @@ fn test_doctor_warns_on_bare_agy_and_stale_skill_backups() {
         .expect("config agy flags");
     fs::remove_file(skill_dir.join("SKILL.md.bak_20260101_000000")).unwrap();
 
+    // v2.0 doctor also checks Updates, Activity Window, and Agent Hooks (which may warn in offline/test env),
+    // so assert that fixing agy flags and removing stale backups clears those specific warnings.
     let doc_ok = Command::new(exe)
         .args(["doctor"])
         .env("EXPERIENCED_LLMS_HOME", dir.path())
         .output()
-        .expect("doctor healthy");
+        .expect("doctor after fix");
     let out_ok = String::from_utf8_lossy(&doc_ok.stdout);
     assert!(
-        out_ok.contains("Status: HEALTHY"),
-        "expected HEALTHY after fixing agy flags & stale backup, got:\n{}",
+        !out_ok.contains("missing -p") && !out_ok.contains("stale SKILL.md.bak_"),
+        "expected agy flags & stale backup warnings cleared, got:\n{}",
         out_ok
     );
 }
 
 #[test]
-fn test_log_no_consolidate_and_config_cost_controls() {
+fn test_log_no_consolidate_and_minimal_config() {
     let dir = tempdir().expect("Failed to create tempdir");
     let exe = env!("CARGO_BIN_EXE_experienced-llms");
 
@@ -778,7 +793,7 @@ fn test_log_no_consolidate_and_config_cost_controls() {
         .expect("init");
     assert!(init.status.success());
 
-    // --no-consolidate skips auto-consolidation even when no LLM is configured
+    // --no-consolidate skips background consolidation trigger
     let log_skip = Command::new(exe)
         .args(["log", "Rule one", "--no-consolidate"])
         .env("EXPERIENCED_LLMS_HOME", dir.path())
@@ -790,76 +805,43 @@ fn test_log_no_consolidate_and_config_cost_controls() {
         String::from_utf8_lossy(&log_skip.stderr)
     );
 
-    // Configure auto_consolidate=false and min_pending=3
+    // v2.0 minimal config supports max-words and llm
     let cfg_set = Command::new(exe)
-        .args([
-            "config",
-            "--auto-consolidate",
-            "false",
-            "--min-pending",
-            "3",
-            "--show",
-        ])
+        .args(["config", "--max-words", "800", "--show"])
         .env("EXPERIENCED_LLMS_HOME", dir.path())
         .output()
-        .expect("config cost controls");
+        .expect("config minimal");
     assert!(cfg_set.status.success());
     let cfg_out = String::from_utf8_lossy(&cfg_set.stdout);
-    assert!(cfg_out.contains("Auto Consolidate:     false"));
-    assert!(cfg_out.contains("Min Pending Facts:    3"));
+    assert!(cfg_out.contains("Max Experience Words: 800"));
+    assert!(cfg_out.contains("LLM CLI Command:"));
 
-    // Log without --no-consolidate succeeds because auto_consolidate=false
-    let log_disabled = Command::new(exe)
-        .args(["log", "Rule two"])
+    // Removed legacy flags (--auto-consolidate, --min-pending) are rejected
+    let legacy = Command::new(exe)
+        .args(["config", "--auto-consolidate", "false"])
         .env("EXPERIENCED_LLMS_HOME", dir.path())
         .output()
-        .expect("log with auto_consolidate=false");
-    assert!(
-        log_disabled.status.success(),
-        "log should skip auto-consolidation when auto_consolidate=false: {}",
-        String::from_utf8_lossy(&log_disabled.stderr)
-    );
-
-    // Re-enable auto_consolidate=true; with min_pending=3 and only 2 pending facts, still skips!
-    let cfg_enable = Command::new(exe)
-        .args(["config", "--auto-consolidate", "true"])
-        .env("EXPERIENCED_LLMS_HOME", dir.path())
-        .output()
-        .expect("re-enable auto_consolidate");
-    assert!(cfg_enable.status.success());
-
-    let log_below_threshold = Command::new(exe)
-        .args(["log", "Rule three"])
-        .env("EXPERIENCED_LLMS_HOME", dir.path())
-        .output()
-        .expect("log meeting min_pending=3");
-    assert!(
-        !log_below_threshold.status.success(),
-        "log reaching min_pending=3 with no LLM should fail hard on auto-consolidation"
-    );
+        .expect("legacy flag check");
+    assert!(!legacy.status.success());
 }
 
 #[test]
-fn test_detect_all_seven_agents_and_env_overrides() {
+fn test_detect_five_agents_and_env_overrides() {
     let dir = tempdir().expect("Failed to create tempdir");
     let home = dir.path();
 
-    for sub in [
-        ".gemini", ".pi", ".codex", ".copilot", ".claude", ".cursor", ".codeium",
-    ] {
+    for sub in [".gemini", ".pi", ".codex", ".copilot", ".claude"] {
         fs::create_dir_all(home.join(sub)).unwrap();
     }
 
     let detected = experienced_llms::integrations::detect_agent_skill_dirs_in(home, None, None);
     let names: Vec<&str> = detected.iter().map(|d| d.name).collect();
-    assert_eq!(detected.len(), 7, "detected: {:?}", names);
+    assert_eq!(detected.len(), 5, "detected: {:?}", names);
     assert!(names.contains(&"Google Antigravity / Gemini"));
     assert!(names.contains(&"Pi coding agent"));
     assert!(names.contains(&"OpenAI Codex CLI"));
     assert!(names.contains(&"GitHub Copilot CLI"));
     assert!(names.contains(&"Claude Code"));
-    assert!(names.contains(&"Cursor"));
-    assert!(names.contains(&"Windsurf"));
 
     // Verify CODEX_HOME and COPILOT_SKILLS_DIRS overrides
     let custom_codex = home.join("custom_codex");
@@ -888,7 +870,7 @@ fn test_detect_all_seven_agents_and_env_overrides() {
 }
 
 #[test]
-fn test_cli_integrate_all_seven_targets() {
+fn test_cli_integrate_five_targets() {
     let dir = tempdir().expect("Failed to create tempdir");
     let home = dir.path();
     let exe = env!("CARGO_BIN_EXE_experienced-llms");
@@ -902,11 +884,6 @@ fn test_cli_integrate_all_seven_targets() {
         ("codex", ".codex/skills/experienced-llms/SKILL.md"),
         ("copilot", ".copilot/skills/experienced-llms/SKILL.md"),
         ("claude", ".claude/skills/experienced-llms/SKILL.md"),
-        ("cursor", ".cursor/skills/experienced-llms/SKILL.md"),
-        (
-            "windsurf",
-            ".codeium/windsurf/skills/experienced-llms/SKILL.md",
-        ),
     ];
 
     for (target, rel_path) in cases {

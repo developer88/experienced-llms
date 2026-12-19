@@ -218,3 +218,21 @@ pub struct SessionExtractResult {
     #[serde(default)]
     pub raw_markdown: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingTurn {
+    pub id: i64,
+    pub session_id: String,
+    pub agent: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionCursor {
+    pub session_id: String,
+    pub agent: String,
+    pub transcript_path: String,
+    pub last_line: usize,
+    pub updated_at: String,
+}

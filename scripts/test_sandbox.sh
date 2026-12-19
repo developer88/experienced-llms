@@ -62,7 +62,8 @@ chmod +x "${MOCK_LLM_SCRIPT}"
 "${CLI_BIN}" log "Always run isolated tests in temporary sandbox" \
     --category "defensive_heuristic" \
     --reason "Prevent host pollution" \
-    --scope "test-project"
+    --scope "test-project" \
+    --no-consolidate
 
 STATUS_OUTPUT="$("${CLI_BIN}" status)"
 if ! echo "${STATUS_OUTPUT}" | grep -q "Always run isolated tests"; then

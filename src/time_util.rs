@@ -90,6 +90,42 @@ fn unix_secs_to_parts(unix_secs: i64) -> (SimpleDate, u32, u32, u32) {
     (civil_from_days(days), hour, minute, second)
 }
 
+/// Howard Hinnant's `days_from_civil`: converts UTC `(year, month, day)` to days since Unix epoch.
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + (doe as i64) - 719_468
+}
+
+/// Parses an RFC3339 UTC (`YYYY-MM-DDTHH:MM:SSZ`) or SQLite UTC (`YYYY-MM-DD HH:MM:SS`) timestamp to Unix seconds.
+pub fn parse_datetime_to_unix_utc(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    let date = SimpleDate::parse_prefix(trimmed)?;
+    if trimmed.len() < 19 {
+        return Some(days_from_civil(date.year, date.month, date.day) * 86_400);
+    }
+    let sep = trimmed.as_bytes()[10];
+    if sep != b'T' && sep != b' ' && sep != b't' {
+        return None;
+    }
+    if trimmed.as_bytes()[13] != b':' || trimmed.as_bytes()[16] != b':' {
+        return None;
+    }
+    let hour = trimmed[11..13].parse::<i64>().ok()?;
+    let minute = trimmed[14..16].parse::<i64>().ok()?;
+    let second = trimmed[17..19].parse::<i64>().ok()?;
+    if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
+        return None;
+    }
+    let days = days_from_civil(date.year, date.month, date.day);
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
 /// Current Unix timestamp in seconds.
 pub fn now_unix_secs() -> i64 {
     SystemTime::now()
@@ -178,5 +214,19 @@ mod tests {
         );
         assert_eq!(SimpleDate::parse_prefix("2026-10-26"), Some(expected));
         assert_eq!(SimpleDate::parse_prefix(""), None);
+    }
+
+    #[test]
+    fn test_parse_datetime_to_unix_utc() {
+        assert_eq!(parse_datetime_to_unix_utc("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_datetime_to_unix_utc("1970-01-01 01:02:03"),
+            Some(3723)
+        );
+        assert_eq!(
+            parse_datetime_to_unix_utc("2024-02-29T00:00:00Z"),
+            Some(19_782 * 86_400)
+        );
+        assert_eq!(parse_datetime_to_unix_utc("not-a-date"), None);
     }
 }
