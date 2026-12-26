@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.0.0-rc2] - 2026-12-26
+
+### Fixed
+- **Windows Release Binary Startup Crash (`Dockerfile.release`)**: Pinned the release Docker Rust toolchain to `1.99.1` (replacing floating `stable` `1.101.0`, which produced `x86_64-pc-windows-gnu` executables crashing with `STATUS_ACCESS_VIOLATION` / `0xC0000005` on Windows startup).
+
+---
+
 ## [2.0.0-rc1] - 2026-12-26
 
 ### Added
