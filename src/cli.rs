@@ -277,29 +277,38 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ref sd) = skill_dir {
                 let _ = config::save_configured_skill_dir(sd);
                 integrations::ensure_skill_with_prompt(Some(sd.as_path()), yes)?;
-            } else if yes && config::get_configured_skill_dir().is_none() {
-                for res in integrations::auto_detect_and_install_all(None) {
-                    println!("{}", res);
-                }
-            } else {
-                integrations::ensure_skill_with_prompt(None, yes)?;
             }
             config::ensure_llm_cmd_with_prompt(yes, llm.as_deref())?;
             db::init_db(db_path.as_deref())?;
             let (count, _) = renderer::rebuild_master_experience(db_path.as_deref(), None)?;
 
-            // Install agent hooks only when not scoped to a custom --skill-dir and when
-            // EXPERIENCED_LLMS_HOME isn't redirected outside the current user's HOME.
+            // Auto-install skills and hooks for every supported agent that is installed on this
+            // system, only when not scoped to a custom --skill-dir and when EXPERIENCED_LLMS_HOME
+            // isn't redirected outside the current user's HOME.
             let exp_home = config::get_experienced_home();
             let user_home = dirs::home_dir();
-            let safe_to_install_hooks = skill_dir.is_none()
+            let safe_to_install_agents = skill_dir.is_none()
                 && match (std::env::var_os("EXPERIENCED_LLMS_HOME"), &user_home) {
                     (None, Some(_)) => true,
                     (Some(_), Some(uh)) => exp_home.starts_with(uh),
                     _ => false,
                 };
-            if safe_to_install_hooks {
-                for adapter in agents::all_adapters() {
+            if safe_to_install_agents {
+                let adapters = agents::all_adapters();
+                let mut installed_any = false;
+                for adapter in &adapters {
+                    if !adapter.is_installed() {
+                        continue;
+                    }
+                    installed_any = true;
+                    match adapter.install_skill(yes) {
+                        Ok(()) => {}
+                        Err(e) => {
+                            let msg = format!("Failed to install {} skill: {}", adapter.id(), e);
+                            error_log::log_error("init:skill", &msg);
+                            eprintln!("[!] {}", msg);
+                        }
+                    }
                     match adapter.install_hooks() {
                         Ok(()) => println!("[+] Installed {} lifecycle hooks.", adapter.id()),
                         Err(e) => {
@@ -308,6 +317,13 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                             eprintln!("[!] {}", msg);
                         }
                     }
+                }
+                if !installed_any {
+                    let supported: Vec<&str> = adapters.iter().map(|a| a.id()).collect();
+                    println!(
+                        "[*] No supported agent installations detected (supported: {}).",
+                        supported.join(", ")
+                    );
                 }
             }
 

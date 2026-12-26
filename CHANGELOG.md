@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [2.0.0] - 2026-12-19
+## [2.0.0-rc1] - 2026-12-26
 
 ### Added
 - **Agent-Agnostic Adapter Architecture (`src/agents/`)**: Introduced `AgentAdapter` trait and registry with Google Antigravity adapter (`~/.gemini/config/hooks.json` for `SessionStart` + `Stop`).
@@ -15,9 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Detached Background Consolidation**: Stop hooks and manual `log` calls spawn `experienced-llms consolidate` completely detached when consolidation is due on a new day.
 - **1-Day Moving Window & Hard-Delete Consolidation**: Purges `pending_turns` older than 24h before consolidation, sends remaining turns + active facts + `EXPERIENCE.md` to `llm_cmd` in one pass, synthesizes global cross-project facts, hard-deletes contradicted `obsolete_fact_ids`, atomically writes `EXPERIENCE.md`, and drops processed `pending_turns` only after the write succeeds.
 - **Error Log (`src/error_log.rs`)**: Timestamped `~/.experienced-llms/error.log` with size-cap rotation (`256 KiB`), surfaced by `experienced-llms doctor`.
-- **Upgraded `doctor` Diagnostics**: Added report-only GitHub release update check (graceful offline warning), >24h inactivity warning, `error.log` inspection, v2.0 migration check, and Antigravity hook verification.
+- **Upgraded `doctor` Diagnostics**: Added report-only GitHub release update check (graceful offline warning), >24h inactivity warning, `error.log` inspection, v2.0 migration check, and Antigravity hook verification (skipping uninstalled agents cleanly).
 
 ### Changed
+- **Smart Agent Auto-Detection (`init`)**: `experienced-llms init` now automatically detects installed supported agents (e.g., Antigravity `~/.gemini`) and installs both skill and hooks only for them, without creating directories for uninstalled or unsupported agents.
 - **Minimal Configuration (`config.json`)**: Simplified `Config` to `max_experience_words` and `llm_cmd` (reading legacy `external_llm_cmd` as fallback via serde alias).
 - **Slim Cross-Platform Installers**: Rewrote `install.sh` and `install.ps1` without heavy ASCII animations while retaining SHA-256 verification and `PATH` setup across Windows, Linux, WSL, and macOS.
 

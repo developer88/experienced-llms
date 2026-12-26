@@ -205,6 +205,9 @@ fn test_cli_hook_session_start_and_stop_roundtrip() {
     let home = dir.path().join(".experienced-llms");
     let exe = env!("CARGO_BIN_EXE_experienced-llms");
 
+    // Simulate Antigravity being installed on the user's system
+    fs::create_dir_all(dir.path().join(".gemini")).unwrap();
+
     let init = Command::new(exe)
         .env("HOME", dir.path())
         .env("USERPROFILE", dir.path())
@@ -214,7 +217,15 @@ fn test_cli_hook_session_start_and_stop_roundtrip() {
         .unwrap();
     assert!(init.status.success());
 
-    // Hooks should be installed inside isolated HOME/.gemini/config/hooks.json
+    // Both skill and hooks should be installed inside isolated HOME/.gemini/config/
+    assert!(dir
+        .path()
+        .join(".gemini")
+        .join("config")
+        .join("skills")
+        .join("experienced-llms")
+        .join("SKILL.md")
+        .exists());
     assert!(dir
         .path()
         .join(".gemini")
@@ -306,4 +317,75 @@ fn test_doctor_flags_inactivity_and_error_log() {
         .expect("Error Log check missing");
     assert_eq!(err_check.severity, CheckSeverity::Warn);
     assert!(err_check.message.contains("sample test error"));
+}
+
+#[test]
+fn test_cli_init_installs_only_supported_and_installed_agents() {
+    let exe = env!("CARGO_BIN_EXE_experienced-llms");
+
+    // Case 1: Both .gemini (supported) and .codex (not yet supported) exist -> installs only antigravity
+    let dir_both = tempdir().unwrap();
+    let home_both = dir_both.path().join(".experienced-llms");
+    fs::create_dir_all(dir_both.path().join(".gemini")).unwrap();
+    fs::create_dir_all(dir_both.path().join(".codex")).unwrap();
+
+    let out_both = Command::new(exe)
+        .env("HOME", dir_both.path())
+        .env("USERPROFILE", dir_both.path())
+        .env("EXPERIENCED_LLMS_HOME", &home_both)
+        .args(["init", "--yes"])
+        .output()
+        .unwrap();
+    assert!(out_both.status.success());
+    assert!(dir_both
+        .path()
+        .join(".gemini/config/skills/experienced-llms/SKILL.md")
+        .exists());
+    assert!(dir_both.path().join(".gemini/config/hooks.json").exists());
+    assert!(
+        !dir_both
+            .path()
+            .join(".codex/skills/experienced-llms/SKILL.md")
+            .exists(),
+        "unsupported agent (.codex) must not be installed by init"
+    );
+
+    // Case 2: Only .codex exists (antigravity not installed) -> does NOT create .gemini
+    let dir_codex_only = tempdir().unwrap();
+    let home_codex_only = dir_codex_only.path().join(".experienced-llms");
+    fs::create_dir_all(dir_codex_only.path().join(".codex")).unwrap();
+
+    let out_codex_only = Command::new(exe)
+        .env("HOME", dir_codex_only.path())
+        .env("USERPROFILE", dir_codex_only.path())
+        .env("EXPERIENCED_LLMS_HOME", &home_codex_only)
+        .args(["init", "--yes"])
+        .output()
+        .unwrap();
+    assert!(out_codex_only.status.success());
+    assert!(
+        !dir_codex_only.path().join(".gemini").exists(),
+        "must not create .gemini when antigravity is not installed"
+    );
+    assert!(String::from_utf8_lossy(&out_codex_only.stdout)
+        .contains("No supported agent installations detected"));
+
+    // Case 3: Plain `init` (without --yes) also installs skill + hooks for installed supported agents
+    let dir_plain = tempdir().unwrap();
+    let home_plain = dir_plain.path().join(".experienced-llms");
+    fs::create_dir_all(dir_plain.path().join(".gemini")).unwrap();
+
+    let out_plain = Command::new(exe)
+        .env("HOME", dir_plain.path())
+        .env("USERPROFILE", dir_plain.path())
+        .env("EXPERIENCED_LLMS_HOME", &home_plain)
+        .arg("init")
+        .output()
+        .unwrap();
+    assert!(out_plain.status.success());
+    assert!(dir_plain
+        .path()
+        .join(".gemini/config/skills/experienced-llms/SKILL.md")
+        .exists());
+    assert!(dir_plain.path().join(".gemini/config/hooks.json").exists());
 }

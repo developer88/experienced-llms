@@ -38,6 +38,7 @@ echo "[+] EXPERIENCED_LLMS_HOME: ${EXPERIENCED_LLMS_HOME}"
 # ------------------------------------------------------------------------------
 echo ""
 echo "--- [Step 1] Verifying 'init' on clean directory ---"
+mkdir -p "${HOME}/.codex"
 "${BIN}" init
 
 if [ ! -f "${EXPERIENCED_LLMS_HOME}/memory.db" ]; then
@@ -55,7 +56,25 @@ if [ ! -f "${EXPERIENCED_LLMS_HOME}/EXPERIENCE.md" ]; then
     exit 1
 fi
 
-echo "[✔] Step 1 PASSED: init created memory.db, template.md, and EXPERIENCE.md."
+if [ -d "${HOME}/.gemini" ]; then
+    echo "[-] FAILED: init must not create .gemini when antigravity is not installed"
+    exit 1
+fi
+
+if [ -f "${HOME}/.codex/skills/experienced-llms/SKILL.md" ]; then
+    echo "[-] FAILED: init must not install into unsupported agent (.codex)"
+    exit 1
+fi
+
+mkdir -p "${HOME}/.gemini"
+"${BIN}" init
+
+if [ ! -f "${HOME}/.gemini/config/skills/experienced-llms/SKILL.md" ] || [ ! -f "${HOME}/.gemini/config/hooks.json" ]; then
+    echo "[-] FAILED: init did not auto-install skill and hooks into installed antigravity"
+    exit 1
+fi
+
+echo "[✔] Step 1 PASSED: init created core files and auto-installed only into supported installed agents."
 
 # ------------------------------------------------------------------------------
 # Step 2: Log Daytime Operational Rules & Fail-Hard Verification

@@ -44,6 +44,10 @@ impl AntigravityAdapter {
             .join("experienced-llms")
     }
 
+    pub fn is_installed_in(&self, user_home: &Path) -> bool {
+        user_home.join(".gemini").is_dir()
+    }
+
     /// Idempotently merges `experienced-llms` `SessionStart` and `Stop` hooks into `hooks.json`,
     /// preserving any existing top-level hook entries (e.g. `herdr`).
     pub fn install_hooks_in(
@@ -219,10 +223,16 @@ impl AgentAdapter for AntigravityAdapter {
         "antigravity"
     }
 
-    fn install_skill(&self) -> Result<(), Box<dyn std::error::Error>> {
+    fn is_installed(&self) -> bool {
+        dirs::home_dir()
+            .map(|h| self.is_installed_in(&h))
+            .unwrap_or(false)
+    }
+
+    fn install_skill(&self, auto_yes: bool) -> Result<(), Box<dyn std::error::Error>> {
         let user_home = dirs::home_dir().ok_or("Could not determine user home directory")?;
         let dir = Self::skill_dir(&user_home);
-        integrations::ensure_skill_with_prompt(Some(&dir), true)?;
+        integrations::ensure_skill_with_prompt(Some(&dir), auto_yes)?;
         Ok(())
     }
 

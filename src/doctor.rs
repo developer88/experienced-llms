@@ -575,6 +575,14 @@ pub fn run_doctor_checks_with_options(
     let is_isolated_test_home = home_dir_opt.is_some();
     if !is_isolated_test_home {
         for adapter in agents::all_adapters() {
+            if !adapter.is_installed() {
+                checks.push(DoctorCheck {
+                    name: "Agent Hooks",
+                    severity: CheckSeverity::Ok,
+                    message: format!("[{}] Not installed on this system (skipped)", adapter.id()),
+                });
+                continue;
+            }
             let status = adapter.verify_integration();
             checks.push(DoctorCheck {
                 name: "Agent Hooks",

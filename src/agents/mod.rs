@@ -30,7 +30,11 @@ pub struct HookEvent {
 /// Core engine modules remain 100% agent-agnostic.
 pub trait AgentAdapter: Send + Sync {
     fn id(&self) -> &'static str;
-    fn install_skill(&self) -> Result<(), Box<dyn std::error::Error>>;
+    /// Returns true when this agent is detected as installed on the user's system.
+    fn is_installed(&self) -> bool;
+    /// Installs/syncs the agent skill (prompts on overwrite unless `auto_yes` is true).
+    fn install_skill(&self, auto_yes: bool) -> Result<(), Box<dyn std::error::Error>>;
+    /// Installs/syncs the agent lifecycle hooks.
     fn install_hooks(&self) -> Result<(), Box<dyn std::error::Error>>;
     fn verify_integration(&self) -> IntegrationStatus;
     fn parse_hook_payload(&self, stdin_json: &str)
